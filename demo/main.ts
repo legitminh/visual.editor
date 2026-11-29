@@ -1,5 +1,5 @@
 // Minimal standalone host: proves the engine, input controller and renderer work without any framework.
-import { VisualEditor, ViewTransform, CanvasRenderer, InputController, fromPointerEvent, KRITA_BASIC_PACK, brushFileName } from '../src/index';
+import { VisualEditor, ViewTransform, CanvasRenderer, InputController, fromPointerEvents, KRITA_BASIC_PACK, brushFileName } from '../src/index';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#stage')!;
 const editor = VisualEditor.create('demo', 1600, 1000);
@@ -22,7 +22,7 @@ for (const [type, phase] of [['pointerdown', 'down'], ['pointermove', 'move'], [
     const e = event as PointerEvent;
     if (type === 'pointerdown') canvas.setPointerCapture(e.pointerId);
     const rect = canvas.getBoundingClientRect();
-    for (const sample of (phase === 'move' ? e.getCoalescedEvents?.() : undefined) ?? [e]) input.handle(fromPointerEvent(sample, rect, phase));
+    for (const sample of fromPointerEvents(e, rect, phase)) input.handle(sample);
   });
 }
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); const r = canvas.getBoundingClientRect(); view.zoomAt(view.zoom * Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top); renderer.request(); }, { passive: false });

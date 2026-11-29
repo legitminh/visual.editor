@@ -9,7 +9,11 @@ export interface RawPointer {
   phase: 'down' | 'move' | 'up' | 'cancel';
   /** Viewport (screen) coordinates. */
   x: number; y: number;
-  /** 0..1; mice report 0.5 while pressed in browsers, normalised to 1 here. */
+  /**
+   * 0..1; mice report 0.5 while pressed in browsers, normalised to 1 here. A pen sample of 0 is
+   * treated as a missing reading (pens report 0 on some down and coalesced samples) and holds the
+   * stroke's last real pressure instead of jumping to a default.
+   */
   pressure: number;
   /** DOM-style buttons bitmask; 4 = middle. */
   buttons: number;
@@ -46,7 +50,7 @@ export interface InputOptions {
 
 export class InputController {
   options: InputOptions = { stylusOnly: false, panMode: false, smoothing: 0, palmMs: 500, tapMs: 300, tapSlop: 10, taps: true };
-  private stroke?: { id: number; kind: PointerKind; x: number; y: number; pressure: number; rawX: number; rawY: number };
+  private stroke?: { id: number; kind: PointerKind; x: number; y: number; pressure: number; rawX: number; rawY: number; rawPressure: number };
   private panPointer?: { id: number; x: number; y: number };
   private touches = new Map<number, { x: number; y: number; startX: number; startY: number }>();
   private tap?: { start: number; max: number; moved: boolean };
@@ -73,14 +77,22 @@ export class InputController {
   }
   reset() { this.interrupt(false); this.touches.clear(); this.tap = undefined; this.pinchStart = undefined; this.panPointer = undefined; }
 
-  private normalisedPressure(event: RawPointer) {
+  /**
+   * Pressure in 0..1. Mice have no pressure (1). Fingers without pressure report 0 (1). A pen in
+   * contact never reports a real 0, so a 0 reading is a missing sample: hold the previous reading
+   * rather than substituting a default, which would stamp an oversized, overly opaque dab into a
+   * light stroke. A pen that starts with no reading starts light and tapers in.
+   */
+  private normalisedPressure(event: RawPointer, previous?: number) {
     if (event.kind === 'mouse') return 1;
-    return event.pressure > 0 ? event.pressure : event.kind === 'touch' ? 1 : 0.5;
+    const pressure = Number.isFinite(event.pressure) ? Math.min(1, event.pressure) : 0;
+    if (pressure > 0) return pressure;
+    return event.kind === 'touch' ? 1 : previous ?? 0;
   }
 
   private smoothed(event: RawPointer) {
-    const s = this.stroke!, k = Math.min(0.95, this.options.smoothing), pressure = this.normalisedPressure(event);
-    s.rawX = event.x; s.rawY = event.y;
+    const s = this.stroke!, k = Math.min(0.95, this.options.smoothing), pressure = this.normalisedPressure(event, s.rawPressure);
+    s.rawX = event.x; s.rawY = event.y; s.rawPressure = pressure;
     s.x += (event.x - s.x) * (1 - k); s.y += (event.y - s.y) * (1 - k); s.pressure += (pressure - s.pressure) * (1 - k * 0.5);
     return { x: s.x, y: s.y, pressure: s.pressure, time: event.time, kind: s.kind };
   }
@@ -93,7 +105,8 @@ export class InputController {
       if (event.kind === 'pen' && this.stroke?.kind === 'touch') this.interrupt(false);
       if (middle || this.options.panMode) { this.panPointer = { id: event.id, x: event.x, y: event.y }; return; }
       if (event.button !== undefined && event.button > 2) return;
-      this.stroke = { id: event.id, kind: event.kind, x: event.x, y: event.y, rawX: event.x, rawY: event.y, pressure: this.normalisedPressure(event) };
+      const pressure = this.normalisedPressure(event);
+      this.stroke = { id: event.id, kind: event.kind, x: event.x, y: event.y, rawX: event.x, rawY: event.y, pressure, rawPressure: pressure };
       this.handlers.strokeBegin?.({ x: event.x, y: event.y, pressure: this.stroke.pressure, time: event.time, kind: event.kind });
       return;
     }
@@ -130,7 +143,7 @@ export class InputController {
         return;
       }
       if (this.touches.size === 1 && !this.options.stylusOnly && !this.options.panMode) {
-        this.stroke = { id: event.id, kind: 'touch', x: event.x, y: event.y, rawX: event.x, rawY: event.y, pressure: 1 };
+        this.stroke = { id: event.id, kind: 'touch', x: event.x, y: event.y, rawX: event.x, rawY: event.y, pressure: 1, rawPressure: 1 };
         this.handlers.strokeBegin?.({ x: event.x, y: event.y, pressure: 1, time: now, kind: 'touch' });
       }
       return;
@@ -161,6 +174,17 @@ export class InputController {
       }
     }
   }
+}
+
+/**
+ * Convert a DOM PointerEvent and, for moves, its coalesced samples into RawPointers. Coalesced
+ * samples can carry no buttons on some platforms; they inherit the dispatched event's buttons so a
+ * sample inside a stroke is never mistaken for the pen lifting off.
+ */
+export function fromPointerEvents(event: PointerEvent, rect: { left: number; top: number }, phase: RawPointer['phase']): RawPointer[] {
+  const samples = phase === 'move' ? event.getCoalescedEvents?.() ?? [] : [];
+  if (!samples.length) return [fromPointerEvent(event, rect, phase)];
+  return samples.map((sample) => ({ ...fromPointerEvent(sample, rect, phase), buttons: sample.buttons | event.buttons }));
 }
 
 /** Convert a DOM PointerEvent (relative to an element's rect) into a RawPointer. */

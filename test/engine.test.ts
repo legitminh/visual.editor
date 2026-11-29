@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseDocument, serializeDocument, TiledSurface, RasterStroke, defaultBrush, TILE, encodePng, decodePng, VisualEditor,
-  importBrush, serializeBrush, parseBrush, kritaBasicFiles, InputController, type RawPointer, History, polygonMask,
+  importBrush, serializeBrush, parseBrush, kritaBasicFiles, InputController, fromPointerEvents, type RawPointer, History, polygonMask,
   parseVector, serializeVector, VectorLayerData, readPngText
 } from '../src/index';
 
@@ -217,4 +217,32 @@ test('transform sessions rotate, shear and crop or keep off-canvas content; all-
   assert.equal(editor.transform!.targets.length, 2);
   editor.setTransformQuad(translateQuad(editor.transform!.quad, 0, 50)); editor.commitTransformSession();
   assert.equal(alphaAt(top.raster!, 5, 55), 255); assert.equal(alphaAt(surface, 100, 145), 255);
+});
+
+test('input: a pen sample with no pressure reading holds the stroke pressure instead of jumping', () => {
+  const pressures: number[] = [];
+  const input = new InputController({ strokeBegin: (p) => pressures.push(p.pressure), strokeMove: (p) => pressures.push(p.pressure), strokeEnd: (p) => pressures.push(p.pressure) });
+  const pen = (phase: RawPointer['phase'], pressure: number, x: number, buttons = 1): RawPointer => ({ id: 1, kind: 'pen', phase, x, y: 0, pressure, buttons, button: 0, time: x });
+  input.handle(pen('down', 0, 0));       // some pens report no pressure on down
+  input.handle(pen('move', 0.1, 1));
+  input.handle(pen('move', 0, 2));       // dropped/coalesced sample
+  input.handle(pen('move', 0.12, 3));
+  input.handle(pen('up', 0, 4, 0));
+  assert.equal(pressures[0], 0, 'a stroke without an initial reading starts light');
+  assert.ok(pressures.every((p) => p <= 0.12 + 1e-9), `no dab jumps above the real pressure: ${pressures.join(', ')}`);
+  assert.ok(input.drawing === false);
+});
+
+test('input: coalesced samples inherit buttons so a mid-stroke sample never ends the stroke', () => {
+  const log: string[] = [];
+  const input = new InputController({ strokeBegin: () => log.push('begin'), strokeMove: () => log.push('move'), strokeEnd: () => log.push('end') });
+  const dom = (x: number, buttons: number, pressure: number, coalesced: object[] = []) => ({ pointerId: 1, pointerType: 'pen', clientX: x, clientY: 0, pressure, buttons, button: -1, timeStamp: x,
+    getCoalescedEvents: () => coalesced }) as unknown as PointerEvent;
+  input.handle({ id: 1, kind: 'pen', phase: 'down', x: 0, y: 0, pressure: 0.3, buttons: 1, button: 0, time: 0 });
+  const samples = fromPointerEvents(dom(3, 1, 0.3, [dom(1, 0, 0), dom(2, 0, 0.3), dom(3, 1, 0.3)]), { left: 0, top: 0 }, 'move');
+  assert.equal(samples.length, 3);
+  for (const sample of samples) input.handle(sample);
+  assert.deepEqual(log, ['begin', 'move', 'move', 'move']);
+  assert.ok(input.drawing);
+  assert.equal(fromPointerEvents(dom(4, 1, 0.3), { left: 0, top: 0 }, 'move').length, 1, 'events without coalesced samples still count');
 });
