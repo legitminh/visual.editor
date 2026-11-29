@@ -170,10 +170,12 @@ export class VisualEditor {
   // ---------------------------------------------------------------- state & brushes
   setState(patch: Partial<EditorState>) {
     Object.assign(this.doc.state, patch);
-    if (patch.color) {
-      const recent = [patch.color, ...this.state.recentColors.filter((color) => color !== patch.color)];
-      this.state.recentColors = recent.slice(0, 12);
-    }
+    this.emit('state');
+  }
+  /** Recent colors are colors that were drawn with: picking or previewing a color does not add one. */
+  private useColor(color: string) {
+    if (this.state.recentColors[0] === color) return;
+    this.state.recentColors = [color, ...this.state.recentColors.filter((item) => item !== color)].slice(0, 12);
     this.emit('state');
   }
   /** Register a brush. With `reference` in the palette it is persisted in the main file. */
@@ -249,11 +251,16 @@ export class VisualEditor {
     const stroke = this.stroke;
     if (!stroke) return false;
     this.stroke = undefined;
-    if (stroke.raster) return this.record(stroke.raster.finish(), 'content');
-    const vector = stroke.layer.vector!, after = vector.strokes;
-    if (stroke.erased && !stroke.erased.size) return false;
-    vector.strokes = stroke.vectorBefore!;
-    return this.record(replaceStrokes(vector, after, stroke.erased ? 'erase strokes' : 'add stroke'), 'content');
+    let recorded: boolean;
+    if (stroke.raster) recorded = this.record(stroke.raster.finish(), 'content');
+    else {
+      const vector = stroke.layer.vector!, after = vector.strokes;
+      if (stroke.erased && !stroke.erased.size) return false;
+      vector.strokes = stroke.vectorBefore!;
+      recorded = this.record(replaceStrokes(vector, after, stroke.erased ? 'erase strokes' : 'add stroke'), 'content');
+    }
+    if (recorded && !stroke.erase) this.useColor(this.state.color);
+    return recorded;
   }
   cancelStroke() {
     const stroke = this.stroke;

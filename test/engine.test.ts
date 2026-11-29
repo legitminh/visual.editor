@@ -246,3 +246,18 @@ test('input: coalesced samples inherit buttons so a mid-stroke sample never ends
   assert.ok(input.drawing);
   assert.equal(fromPointerEvents(dom(4, 1, 0.3), { left: 0, top: 0 }, 'move').length, 1, 'events without coalesced samples still count');
 });
+
+test('recent colors record only colors that were drawn with', () => {
+  const editor = VisualEditor.create('recent', 200, 100);
+  for (const color of ['#111111', '#222222', '#333333']) editor.setState({ color });
+  assert.deepEqual(editor.state.recentColors, []);
+  editor.beginStroke(10, 10, 1, 'brush'); editor.strokeTo(60, 20, 1); editor.endStroke();
+  assert.deepEqual(editor.state.recentColors, ['#333333']);
+  editor.setState({ color: '#444444' });
+  editor.beginStroke(10, 50, 1, 'eraser'); editor.strokeTo(60, 50, 1); editor.endStroke();
+  assert.deepEqual(editor.state.recentColors, ['#333333']);
+  editor.beginStroke(10, 80, 1, 'brush'); editor.cancelStroke();
+  assert.deepEqual(editor.state.recentColors, ['#333333']);
+  editor.beginStroke(10, 80, 1, 'brush'); editor.strokeTo(60, 80, 1); editor.endStroke();
+  assert.deepEqual(editor.state.recentColors, ['#444444', '#333333']);
+});
