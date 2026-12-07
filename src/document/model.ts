@@ -1,21 +1,36 @@
 import { isBlendMode, type BlendMode } from '../render/blend';
-import { formatCommand, keyed, parseBoolean, parseCommands, parseNumber, positional, type Arg, type Command } from './syntax';
+import type { LayerEffect } from '../raster/effects';
+import { formatCommand, formatValue, keyed, parseBoolean, parseCommands, parseNumber, positional, type Arg, type Command } from './syntax';
 
 export type LayerKind = 'raster' | 'vector';
 export type Tool = 'brush' | 'eraser' | 'lasso' | 'pan';
 
-export interface LayerEntry {
+/** Properties shared by layers and folders. Everything needed to redraw the document lives in the main file. */
+export interface NodeProps {
+  name?: string;
+  visible: boolean;
+  opacity: number;
+  /** How the node mixes with the nodes below it in the same folder; omitted means normal. */
+  blend?: BlendMode;
+  locked: boolean;
+  /** Live effects, applied in order when the node is drawn; omitted means none. */
+  effects?: LayerEffect[];
+}
+export interface LayerEntry extends NodeProps {
   kind: LayerKind;
   /** Reference to the layer asset, resolved by the host relative to the main file. */
   file: string;
   x: number;
   y: number;
-  name?: string;
-  visible: boolean;
-  opacity: number;
-  /** How the layer mixes with the layers below; omitted means normal. */
-  blend?: BlendMode;
-  locked: boolean;
+}
+/** A folder draws as one layer: the composite of its children (blend modes inside it stay inside it). */
+export interface FolderEntry extends NodeProps { kind: 'folder' }
+export interface DocFolder extends FolderEntry { children: DocNode[] }
+export type DocNode = LayerEntry | DocFolder;
+export const isFolderEntry = (node: { kind: string }): node is FolderEntry => node.kind === 'folder';
+/** Every layer (not folder) in the tree, bottom to top. */
+export function docLayers(nodes: DocNode[]): LayerEntry[] {
+  return nodes.flatMap((node) => node.kind === 'folder' ? docLayers(node.children) : [node]);
 }
 
 export interface DocumentConfig {
@@ -38,7 +53,7 @@ export interface EditorState {
   brushOpacity?: number;
   eraser?: string;
   eraserSize?: number;
-  /** Index of the active layer, bottom = 0. */
+  /** Index of the active layer or folder in the tree, depth first from the bottom (a folder precedes its children). */
   layer?: number;
   recentColors: string[];
 }
@@ -48,8 +63,8 @@ export interface VisualDocument {
   state: EditorState;
   /** Brush palette: references to brush files, resolved by the host. */
   brushes: string[];
-  /** Bottom to top. In the text file, lower lines are drawn on top of upper lines. */
-  layers: LayerEntry[];
+  /** Root children, bottom to top. In the text file, lower lines are drawn on top of upper lines, in every folder. */
+  layers: DocNode[];
   /** Text that is not an image_editor command (comments, notes); preserved at the top of the file. */
   notes: string[];
 }
@@ -69,19 +84,79 @@ const tools: Tool[] = ['brush', 'eraser', 'lasso', 'pan'];
 const colorPattern = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 const colors = (value?: string) => (value ?? '').split(/[\s|;]+/).filter((color) => colorPattern.test(color)).map((color) => color.toLowerCase());
 
+const effectPattern = /^\\(?:image_editor_effect|e)\[/;
+/** Split a node's positional arguments into plain values, live effects and a bracketed children list. */
+function nodeParts(args: Arg[]) {
+  const plain: string[] = [], effects: LayerEffect[] = [];
+  let children: string | undefined;
+  for (const value of positional(args)) {
+    if (effectPattern.test(value)) {
+      for (const item of parseCommands(value)) if (item.type === 'command') { const effect = parseEffect(item.command.args); if (effect) effects.push(effect); }
+    } else if (value.startsWith('[') && value.endsWith(']')) children = value.slice(1, -1);
+    else plain.push(value);
+  }
+  return { plain, effects, children, options: keyed(args) };
+}
+function nodeProps(plain: string[], options: Record<string, string>, effects: LayerEffect[]): NodeProps {
+  return {
+    name: options.name || undefined,
+    visible: parseBoolean(options.visible, !plain.some((flag) => /^hidden$/i.test(flag))),
+    opacity: parseNumber(options.opacity, 1, 0, 1),
+    ...(isBlendMode(options.blend) && options.blend !== 'normal' ? { blend: options.blend } : {}),
+    locked: parseBoolean(options.locked, plain.some((flag) => /^locked$/i.test(flag))),
+    ...(effects.length ? { effects } : {})
+  };
+}
 function layerEntry(kind: LayerKind, args: Arg[]): LayerEntry | undefined {
-  const [file, x, y, ...flags] = positional(args), options = keyed(args);
+  const { plain, effects, options } = nodeParts(args), [file, x, y, ...flags] = plain;
   const reference = options.file ?? file;
   if (!reference) return undefined;
   return {
     kind, file: reference,
     x: Math.round(parseNumber(options.x ?? x, 0)), y: Math.round(parseNumber(options.y ?? y, 0)),
-    name: options.name || undefined,
-    visible: parseBoolean(options.visible, !flags.some((flag) => /^hidden$/i.test(flag))),
-    opacity: parseNumber(options.opacity, 1, 0, 1),
-    ...(isBlendMode(options.blend) && options.blend !== 'normal' ? { blend: options.blend } : {}),
-    locked: parseBoolean(options.locked, flags.some((flag) => /^locked$/i.test(flag)))
+    ...nodeProps(flags, options, effects)
   };
+}
+function folderEntry(args: Arg[]): DocFolder {
+  const { plain, effects, children, options } = nodeParts(args);
+  // `\image_editor_folder[sky, ...]`: a leading plain value that is not a flag is the folder's name.
+  const named = plain[0] !== undefined && !/^(hidden|locked)$/i.test(plain[0]) ? plain[0] : undefined;
+  const props = nodeProps(plain, options, effects);
+  return { kind: 'folder', ...props, name: props.name ?? named, children: children === undefined ? [] : parseNodes(children) };
+}
+
+const colorValue = (value: string | undefined, fallback: string) => value && colorPattern.test(value) ? value.toLowerCase() : fallback;
+/** `\image_editor_effect[blur, radius=8]`, `[stroke, width, color, opacity]`, `[shadow, x, y, blur, color, opacity]`, `[color, brightness, contrast, saturation, hue]`. */
+export function parseEffect(args: Arg[]): LayerEffect | undefined {
+  const [kind] = positional(args), o = keyed(args);
+  switch (kind?.toLowerCase()) {
+    case 'blur': return { kind: 'blur', radius: parseNumber(o.radius, 8, 0, 500) };
+    case 'stroke': return { kind: 'stroke', width: parseNumber(o.width, 4, 0, 500), color: colorValue(o.color, '#000000'), opacity: parseNumber(o.opacity, 1, 0, 1) };
+    case 'shadow': return { kind: 'shadow', x: parseNumber(o.x, 8, -4000, 4000), y: parseNumber(o.y, 8, -4000, 4000), blur: parseNumber(o.blur, 8, 0, 500), color: colorValue(o.color, '#000000'), opacity: parseNumber(o.opacity, 0.5, 0, 1) };
+    case 'color': return { kind: 'color', brightness: parseNumber(o.brightness, 0, -100, 100), contrast: parseNumber(o.contrast, 0, -100, 100), saturation: parseNumber(o.saturation, 0, -100, 100), hue: parseNumber(o.hue, 0, -180, 180) };
+    default: return undefined;
+  }
+}
+export function formatEffect(effect: LayerEffect, compact = false) {
+  const { kind, ...values } = effect;
+  return formatCommand(compact ? 'e' : 'image_editor_effect', [kind, ...Object.entries(values).map(([key, value]) => [key, typeof value === 'number' ? round(value) : value] as [string, string | number])]);
+}
+
+const aliases: Record<string, string> = { r: 'image_editor_raster', v: 'image_editor_vector', f: 'image_editor_folder', c: 'image_editor_config', s: 'image_editor_state', b: 'image_editor_brushes', e: 'image_editor_effect' };
+function parseNode(command: Command): DocNode | undefined {
+  switch (command.name) {
+    case 'image_editor_raster': return layerEntry('raster', command.args);
+    case 'image_editor_vector': return layerEntry('vector', command.args);
+    case 'image_editor_folder': return folderEntry(command.args);
+  }
+}
+/** A folder's children list: layer and folder commands, full or compact names. */
+function parseNodes(body: string): DocNode[] {
+  return parseCommands(body).flatMap((item) => {
+    if (item.type !== 'command') return [];
+    const node = parseNode({ ...item.command, name: aliases[item.command.name] ?? item.command.name });
+    return node ? [node] : [];
+  });
 }
 
 function applyConfig(document: VisualDocument, options: Record<string, string>) {
@@ -111,9 +186,8 @@ function applyState(document: VisualDocument, options: Record<string, string>) {
 /** Expand the compact domain operator `\image_editor[\r[...]\v[...]\c[...]\b[...]]`. */
 function expand(command: Command): Command[] {
   if (command.name !== 'image_editor') return [command];
-  const alias: Record<string, string> = { r: 'image_editor_raster', v: 'image_editor_vector', c: 'image_editor_config', s: 'image_editor_state', b: 'image_editor_brushes' };
   return parseCommands(command.body).flatMap((item) => item.type === 'command'
-    ? expand({ ...item.command, name: alias[item.command.name] ?? item.command.name }) : []);
+    ? expand({ ...item.command, name: aliases[item.command.name] ?? item.command.name }) : []);
 }
 
 export function parseDocument(text: string): VisualDocument {
@@ -129,9 +203,9 @@ export function parseDocument(text: string): VisualDocument {
         case 'image_editor_config': applyConfig(document, options); break;
         case 'image_editor_state': applyState(document, options); break;
         case 'image_editor_brushes': document.brushes.push(...positional(command.args)); break;
-        case 'image_editor_raster': case 'image_editor_vector': {
-          const entry = layerEntry(command.name === 'image_editor_raster' ? 'raster' : 'vector', command.args);
-          if (entry) document.layers.push(entry);
+        case 'image_editor_raster': case 'image_editor_vector': case 'image_editor_folder': {
+          const node = parseNode(command);
+          if (node) document.layers.push(node);
           break;
         }
         default: document.notes.push(`\\${command.name}[${command.body}]`);
@@ -155,19 +229,11 @@ export function serializeDocument(document: VisualDocument, options: { compact?:
   if (state.eraserSize !== undefined) stateArgs.push(['eraser_size', round(state.eraserSize)]);
   if (state.layer !== undefined) stateArgs.push(['layer', state.layer]);
   if (state.recentColors.length) stateArgs.push(['recent', state.recentColors.join(' ')]);
-  const layer = (entry: LayerEntry) => {
-    const args: (string | number | [string, string | number | boolean])[] = [entry.file, entry.x, entry.y];
-    if (entry.name) args.push(['name', entry.name]);
-    if (entry.opacity !== 1) args.push(['opacity', round(entry.opacity)]);
-    if (entry.blend && entry.blend !== 'normal') args.push(['blend', entry.blend]);
-    if (!entry.visible) args.push('hidden');
-    if (entry.locked) args.push('locked');
-    return args;
-  };
-  if (options.compact) {
+  const compact = !!options.compact;
+  if (compact) {
     const inner = [formatCommand('c', configArgs), formatCommand('s', stateArgs),
       ...(document.brushes.length ? [formatCommand('b', document.brushes)] : []),
-      ...document.layers.map((entry) => formatCommand(entry.kind === 'raster' ? 'r' : 'v', layer(entry)))];
+      ...document.layers.map((node) => formatNode(node, true, ''))];
     return [...document.notes, `\\image_editor[${inner.join('')}]`].join('\n') + '\n';
   }
   return [
@@ -175,8 +241,26 @@ export function serializeDocument(document: VisualDocument, options: { compact?:
     formatCommand('image_editor_config', configArgs),
     formatCommand('image_editor_state', stateArgs),
     ...(document.brushes.length ? [formatCommand('image_editor_brushes', document.brushes, document.brushes.length > 3)] : []),
-    ...document.layers.map((entry) => formatCommand(entry.kind === 'raster' ? 'image_editor_raster' : 'image_editor_vector', layer(entry)))
+    ...document.layers.map((node) => formatNode(node, false, ''))
   ].join('\n') + '\n';
+}
+
+/** One layer or folder; a folder's children follow in a bracketed list, one per line and indented. */
+function formatNode(node: DocNode, compact: boolean, indent: string): string {
+  const props: string[] = [];
+  if (node.kind !== 'folder') props.push(formatValue(node.file), String(node.x), String(node.y));
+  if (node.name) props.push(`name=${formatValue(node.name)}`);
+  if (node.opacity !== 1) props.push(`opacity=${round(node.opacity)}`);
+  if (node.blend && node.blend !== 'normal') props.push(`blend=${node.blend}`);
+  if (!node.visible) props.push('hidden');
+  if (node.locked) props.push('locked');
+  for (const effect of node.effects ?? []) props.push(formatEffect(effect, compact));
+  if (node.kind !== 'folder') return `\\${compact ? (node.kind === 'raster' ? 'r' : 'v') : `image_editor_${node.kind}`}[${props.join(', ')}]`;
+  const inner = indent + '  ';
+  const children = !node.children.length ? '[]' : compact ? `[${node.children.map((child) => formatNode(child, true, '')).join('')}]`
+    : `[\n${node.children.map((child) => inner + formatNode(child, false, inner)).join('\n')}\n${indent}]`;
+  props.push(children);
+  return `\\${compact ? 'f' : 'image_editor_folder'}[${props.join(', ')}]`;
 }
 
 const round = (value: number) => Math.round(value * 1000) / 1000;
@@ -184,4 +268,4 @@ const round = (value: number) => Math.round(value * 1000) / 1000;
 export function isVisualDocumentName(name: string) { return name.toLowerCase().endsWith(VISUAL_EXTENSION); }
 
 /** Quick check used by hosts to decide whether a text file is a visual document. */
-export function looksLikeVisualDocument(text: string) { return /\\image_editor(?:_config|_state|_raster|_vector|_brushes)?\[/.test(text); }
+export function looksLikeVisualDocument(text: string) { return /\\image_editor(?:_config|_state|_raster|_vector|_folder|_brushes)?\[/.test(text); }

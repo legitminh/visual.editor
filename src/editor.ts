@@ -1,7 +1,7 @@
 import { defaultBrush, type Brush } from './brush/brush';
 import { DEFAULT_BRUSH, DEFAULT_ERASER } from './brush/presets';
 import { decodeImage, encodePng } from './codec/png';
-import { defaultDocument, parseDocument, serializeDocument, type EditorState, type LayerEntry, type LayerKind, type VisualDocument } from './document/model';
+import { defaultDocument, parseDocument, serializeDocument, type DocNode, type EditorState, type FolderEntry, type LayerEntry, type LayerKind, type VisualDocument } from './document/model';
 import { compound, History, type HistoryCommand } from './history';
 import { blendPixels, type BlendMode } from './render/blend';
 import { applyLayerEffect, effectMargin, expandRect, type LayerEffect } from './raster/effects';
@@ -20,8 +20,25 @@ export interface Layer {
   missing: boolean;
   error?: string;
   savedVersion: number;
-  /** An effect shown in place of a raster layer's pixels until it is applied or cancelled. */
-  preview?: { image: RGBAImage; x: number; y: number };
+  /** Effects shown instead of `entry.effects` while they are being edited (not saved, not undoable). */
+  previewEffects?: LayerEffect[];
+}
+/** A folder draws as one layer: its children composited on their own, then blended into its parent. */
+export interface Folder {
+  id: string;
+  entry: FolderEntry;
+  /** Bottom to top. */
+  children: LayerNode[];
+  previewEffects?: LayerEffect[];
+}
+export type LayerNode = Layer | Folder;
+export const isFolder = (node: LayerNode): node is Folder => node.entry.kind === 'folder';
+/** An effect result in document space. */
+export interface EffectImage { image: RGBAImage; x: number; y: number }
+type NodePatch = Partial<Pick<LayerEntry, 'name' | 'visible' | 'opacity' | 'blend' | 'locked' | 'effects'>>;
+interface TreeSnapshot { root: LayerNode[]; nodes: Map<LayerNode, { entry: LayerEntry | FolderEntry; children?: LayerNode[] }>; active: string }
+function walk(nodes: LayerNode[], visit: (node: LayerNode, parent: Folder | undefined) => void, parent?: Folder) {
+  for (const node of nodes) { visit(node, parent); if (isFolder(node)) walk(node.children, visit, node); }
 }
 
 export interface LayerIO {
@@ -63,7 +80,9 @@ const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').re
  * Hosts provide file IO and UI; renderers subscribe to changes. No DOM is required.
  */
 export class VisualEditor {
-  layers: Layer[] = [];
+  /** Root children of the layer tree, bottom to top. */
+  root: LayerNode[] = [];
+  private effectCache = new WeakMap<LayerNode, { key: string; result?: EffectImage }>();
   readonly history: History;
   /** Brush palette: reference (as written in the document) → brush. */
   readonly brushes = new Map<string, Brush>();
@@ -86,8 +105,9 @@ export class VisualEditor {
   /** Open a document from its main-file text, loading every layer through `io`. */
   static async open(text: string, io: LayerIO, options: { base: string; existing?: Iterable<string> }) {
     const editor = new VisualEditor(parseDocument(text), options.base, options.existing);
-    editor.layers = await Promise.all(editor.doc.layers.map((entry) => editor.loadLayer(entry, io)));
-    editor.activeLayerId = (editor.layers[editor.doc.state.layer ?? editor.layers.length - 1] ?? editor.layers.at(-1))?.id ?? '';
+    editor.root = await editor.loadNodes(editor.doc.layers, io);
+    const nodes = editor.nodes;
+    editor.activeLayerId = (nodes[editor.doc.state.layer ?? -1] ?? editor.layers.at(-1))?.id ?? '';
     if (!editor.layers.length) editor.addLayerInternal('raster', 'Layer 1');
     editor.savedSignature = editor.signature();
     return editor;
@@ -109,7 +129,7 @@ export class VisualEditor {
       const raster = new TiledSurface();
       raster.write(item.x ?? 0, item.y ?? 0, item.image);
       raster.prune();
-      editor.layers.push({ id: layerId(), entry: { kind: 'raster', file: `${slug(item.name)}.png`, x: 0, y: 0, name: item.name, visible: item.visible, opacity: item.opacity, ...(item.blend && item.blend !== 'normal' ? { blend: item.blend } : {}), locked: false }, raster, missing: false, savedVersion: raster.version });
+      editor.root.push({ id: layerId(), entry: { kind: 'raster', file: `${slug(item.name)}.png`, x: 0, y: 0, name: item.name, visible: item.visible, opacity: item.opacity, ...(item.blend && item.blend !== 'normal' ? { blend: item.blend } : {}), locked: false }, raster, missing: false, savedVersion: raster.version });
     }
     if (!editor.layers.length) editor.addLayerInternal('raster', 'Layer 1');
     editor.activeLayerId = editor.layers.at(-1)!.id;
@@ -117,6 +137,13 @@ export class VisualEditor {
     return editor;
   }
 
+  private async loadNodes(nodes: DocNode[], io: LayerIO): Promise<LayerNode[]> {
+    return Promise.all(nodes.map(async (node): Promise<LayerNode> => {
+      if (node.kind !== 'folder') return this.loadLayer(node, io);
+      const { children, ...entry } = node;
+      return { id: layerId(), entry, children: await this.loadNodes(children, io) };
+    }));
+  }
   private async loadLayer(entry: LayerEntry, io: LayerIO): Promise<Layer> {
     const layer: Layer = { id: layerId(), entry, missing: false, savedVersion: 0 };
     this.names.add(entry.file.replace(/^.*\//, '').toLowerCase());
@@ -156,12 +183,37 @@ export class VisualEditor {
   get width() { return this.doc.config.width; }
   get height() { return this.doc.config.height; }
   get state() { return this.doc.state; }
-  get activeLayer() { return this.layers.find((layer) => layer.id === this.activeLayerId) ?? this.layers.at(-1); }
+  /** Every layer (not folder), bottom to top in drawing order. */
+  get layers(): Layer[] { const out: Layer[] = []; walk(this.root, (node) => { if (!isFolder(node)) out.push(node); }); return out; }
+  /** Every layer and folder, depth first from the bottom; a folder comes before its children. */
+  get nodes(): LayerNode[] { const out: LayerNode[] = []; walk(this.root, (node) => out.push(node)); return out; }
+  /** The tree as a list from the top, with nesting depth, for layer pickers. */
+  outline(): { node: LayerNode; depth: number }[] {
+    const out: { node: LayerNode; depth: number }[] = [];
+    const visit = (nodes: LayerNode[], depth: number) => { for (const node of [...nodes].reverse()) { out.push({ node, depth }); if (isFolder(node)) visit(node.children, depth + 1); } };
+    visit(this.root, 0);
+    return out;
+  }
+  node(id: string) { return this.nodes.find((node) => node.id === id); }
+  parentOf(id: string) { let found: Folder | undefined; walk(this.root, (node, parent) => { if (node.id === id) found = parent; }); return found; }
+  /** The array holding a node: its parent's children, or the root. */
+  private siblingsOf(id: string) { return this.parentOf(id)?.children ?? this.root; }
+  /** Whether `id` is `ancestor` or inside it. */
+  contains(ancestor: LayerNode, id: string) { let found = false; walk([ancestor], (node) => { if (node.id === id) found = true; }); return found; }
+  /** The active layer or folder. */
+  get activeNode() { return this.node(this.activeLayerId) ?? this.layers.at(-1); }
+  /** The active layer; undefined while a folder is active (painting needs a layer). */
+  get activeLayer(): Layer | undefined { const node = this.activeNode; return node && !isFolder(node) ? node : undefined; }
   get missingLayers() { return this.layers.filter((layer) => layer.missing); }
+  /** Visible here and in every enclosing folder. */
+  isShown(id: string): boolean { const node = this.node(id), parent = this.parentOf(id); return !!node && node.entry.visible && (!parent || this.isShown(parent.id)); }
+  /** Locked here or in any enclosing folder. */
+  isLocked(id: string): boolean { const node = this.node(id), parent = this.parentOf(id); return !!node && (node.entry.locked || (!!parent && this.isLocked(parent.id))); }
   get canUndo() { return this.history.canUndo && !this.stroke && !this.transform; }
   get canRedo() { return this.history.canRedo && !this.stroke && !this.transform; }
   get busy() { return !!this.stroke || !!this.transform; }
   layer(id: string) { return this.layers.find((layer) => layer.id === id); }
+  effectsOf(node: LayerNode) { return node.previewEffects ?? node.entry.effects ?? []; }
 
   /** Resolve a brush reference; falls back to the built-in Krita basic presets. */
   brush(reference?: string, eraser = false): Brush {
@@ -206,14 +258,14 @@ export class VisualEditor {
   }
   undo() { if (!this.canUndo) return false; this.selection = undefined; this.history.undo(); this.repairActive(); this.emit('history', 'content', 'layers', 'selection'); return true; }
   redo() { if (!this.canRedo) return false; this.selection = undefined; this.history.redo(); this.repairActive(); this.emit('history', 'content', 'layers', 'selection'); return true; }
-  private repairActive() { if (!this.layer(this.activeLayerId)) this.activeLayerId = this.layers.at(-1)?.id ?? ''; }
+  private repairActive() { if (!this.node(this.activeLayerId)) this.activeLayerId = this.layers.at(-1)?.id ?? ''; }
 
   // ---------------------------------------------------------------- strokes
   /** Begin painting at document coordinates. Returns false when the active layer cannot be edited. */
   beginStroke(x: number, y: number, pressure: number, tool: ActiveTool) {
     this.cancelStroke();
     const layer = this.activeLayer;
-    if (!layer || layer.missing || layer.entry.locked || !layer.entry.visible) return false;
+    if (!layer || layer.missing || this.isLocked(layer.id) || !this.isShown(layer.id)) return false;
     const brush = tool === 'eraser' ? this.currentEraser : this.currentBrush;
     const erase = tool === 'eraser' || brush.eraser, size = this.brushSize(tool);
     const clip = this.selection?.layerId === layer.id ? this.selection.clip : undefined;
@@ -319,8 +371,8 @@ export class VisualEditor {
     if (this.busy) return false;
     const selection = this.selection;
     const selectionLayer = selection && this.layer(selection.layerId);
-    const layers = allLayers ? this.layers.filter((layer) => !layer.missing && !layer.entry.locked && layer.entry.visible)
-      : [selectionLayer ?? this.activeLayer].filter((layer): layer is Layer => !!layer && !layer.missing && !layer.entry.locked);
+    const layers = allLayers ? this.layers.filter((layer) => !layer.missing && !this.isLocked(layer.id) && this.isShown(layer.id))
+      : [selectionLayer ?? this.activeLayer].filter((layer): layer is Layer => !!layer && !layer.missing && !this.isLocked(layer.id));
     const targets: TransformTarget[] = [];
     let from: Rect | undefined;
     for (const layer of layers) {
@@ -438,101 +490,170 @@ export class VisualEditor {
       if (!this.names.has(file.toLowerCase())) { this.names.add(file.toLowerCase()); return file; }
     }
   }
+  /** Insert a node just above the active node, in the same folder. */
+  private insertAboveActive(node: LayerNode) {
+    const active = this.node(this.activeLayerId), siblings = active ? this.siblingsOf(active.id) : this.root;
+    const index = active ? siblings.indexOf(active) : -1;
+    siblings.splice(index < 0 ? siblings.length : index + 1, 0, node);
+    this.activeLayerId = node.id;
+  }
   private addLayerInternal(kind: LayerKind, name: string) {
     const layer: Layer = { id: layerId(), missing: false, savedVersion: -1,
       entry: { kind, file: this.layerFileName(kind, name), x: 0, y: 0, name, visible: true, opacity: 1, locked: false },
       raster: kind === 'raster' ? new TiledSurface() : undefined, vector: kind === 'vector' ? new VectorLayerData() : undefined };
-    const index = this.layers.findIndex((item) => item.id === this.activeLayerId);
-    this.layers.splice(index < 0 ? this.layers.length : index + 1, 0, layer);
-    this.activeLayerId = layer.id;
+    this.insertAboveActive(layer);
     return layer;
   }
+  private newFolder(children: LayerNode[] = []): Folder {
+    const names = new Set(this.nodes.filter(isFolder).map((folder) => folder.entry.name));
+    let n = 1; while (names.has(`folder ${n}`)) n++;
+    return { id: layerId(), entry: { kind: 'folder', name: `folder ${n}`, visible: true, opacity: 1, locked: false }, children };
+  }
+  private snapshot(): TreeSnapshot {
+    const nodes: TreeSnapshot['nodes'] = new Map();
+    walk(this.root, (node) => nodes.set(node, { entry: { ...node.entry }, children: isFolder(node) ? [...node.children] : undefined }));
+    return { root: [...this.root], nodes, active: this.activeLayerId };
+  }
+  private restore(snapshot: TreeSnapshot) {
+    this.root = [...snapshot.root];
+    for (const [node, saved] of snapshot.nodes) {
+      node.entry = { ...saved.entry } as never;
+      if (saved.children) (node as Folder).children = [...saved.children];
+    }
+    this.activeLayerId = snapshot.active;
+  }
+  /** Run a structure or property change as one undo step. */
   private changeLayers(label: string, change: () => void, active?: string) {
-    const before = [...this.layers], beforeEntries = new Map(this.layers.map((layer) => [layer.id, { ...layer.entry }])), beforeActive = this.activeLayerId;
+    const before = this.snapshot();
     change();
     if (active) this.activeLayerId = active;
-    const after = [...this.layers], afterEntries = new Map(this.layers.map((layer) => [layer.id, { ...layer.entry }])), afterActive = this.activeLayerId;
-    const apply = (layers: Layer[], entries: Map<string, LayerEntry>, activeId: string) => {
-      this.layers = [...layers];
-      for (const layer of this.layers) { const entry = entries.get(layer.id); if (entry) layer.entry = { ...entry }; }
-      this.activeLayerId = activeId;
-    };
-    this.record({ label, bytes: 256, undo: () => apply(before, beforeEntries, beforeActive), redo: () => apply(after, afterEntries, afterActive) }, 'layers', 'content');
+    const after = this.snapshot();
+    this.record({ label, bytes: 256, undo: () => this.restore(before), redo: () => this.restore(after) }, 'layers', 'content');
   }
   addLayer(kind: LayerKind, name = `${kind === 'raster' ? 'Layer' : 'Ink'} ${this.layers.length + 1}`) {
-    if (this.layers.length >= MAX_LAYERS || this.busy) return undefined;
+    if (this.nodes.length >= MAX_LAYERS || this.busy) return undefined;
     let layer: Layer | undefined;
     this.deselect();
     this.changeLayers(`add ${kind} layer`, () => { layer = this.addLayerInternal(kind, name); });
     return layer;
   }
-  removeLayer(id = this.activeLayerId) {
-    if (this.layers.length < 2 || this.busy) return false;
-    const index = this.layers.findIndex((layer) => layer.id === id);
-    if (index < 0) return false;
+  /** An empty folder just above the active node. */
+  addFolder() {
+    if (this.nodes.length >= MAX_LAYERS || this.busy) return undefined;
+    const folder = this.newFolder();
     this.deselect();
-    const next = (this.layers[index - 1] ?? this.layers[index + 1]).id;
-    this.changeLayers('delete layer', () => { this.layers.splice(index, 1); }, next);
+    this.changeLayers('add folder', () => this.insertAboveActive(folder));
+    return folder;
+  }
+  /** Delete a layer or a folder with everything in it. At least one layer always remains. */
+  removeLayer(id = this.activeLayerId) {
+    const node = this.node(id);
+    if (!node || this.busy || this.layers.every((layer) => this.contains(node, layer.id))) return false;
+    const siblings = this.siblingsOf(id), index = siblings.indexOf(node), parent = this.parentOf(id);
+    this.deselect();
+    this.changeLayers('delete layer', () => {
+      siblings.splice(index, 1);
+      this.activeLayerId = (siblings[index - 1] ?? siblings[index] ?? parent ?? this.layers.at(-1))?.id ?? '';
+    });
     return true;
   }
-  /** Move toward the top (+1) or bottom (-1) of the stack. */
+  /** Move toward the top (+1) or bottom (-1) of its folder. */
   moveLayer(id: string, direction: 1 | -1) {
-    const index = this.layers.findIndex((layer) => layer.id === id), target = index + direction;
-    if (index < 0 || target < 0 || target >= this.layers.length || this.busy) return false;
-    this.changeLayers('reorder layer', () => { [this.layers[index], this.layers[target]] = [this.layers[target], this.layers[index]]; });
+    const node = this.node(id);
+    if (!node || this.busy) return false;
+    const siblings = this.siblingsOf(id), index = siblings.indexOf(node), target = index + direction;
+    if (target < 0 || target >= siblings.length) return false;
+    this.changeLayers('reorder layer', () => { [siblings[index], siblings[target]] = [siblings[target], siblings[index]]; });
     return true;
   }
-  updateLayer(id: string, patch: Partial<Pick<LayerEntry, 'name' | 'visible' | 'opacity' | 'blend' | 'locked'>>) {
-    const layer = this.layer(id);
-    if (!layer || this.busy) return false;
+  /** Put a node in a new folder that takes its place. */
+  enfolder(id: string) {
+    const node = this.node(id);
+    if (!node || this.busy || this.nodes.length >= MAX_LAYERS) return undefined;
+    const folder = this.newFolder([node]);
+    this.changeLayers('put in folder', () => { const siblings = this.siblingsOf(id); siblings[siblings.indexOf(node)] = folder; });
+    return folder;
+  }
+  /** Move a node out of its folder, just above that folder. */
+  defolder(id: string) {
+    const node = this.node(id), parent = this.parentOf(id);
+    if (!node || !parent || this.busy) return false;
+    this.changeLayers('move out of folder', () => {
+      const outer = this.siblingsOf(parent.id);
+      parent.children = parent.children.filter((child) => child !== node);
+      outer.splice(outer.indexOf(parent) + 1, 0, node);
+    });
+    return true;
+  }
+  /**
+   * Move a node to a new parent: the top of a folder, or the top of the root when `targetId` is undefined.
+   * When the target is a layer, a new folder takes the target's place holding both; `first` says which
+   * of the two is listed first (drawn on top).
+   */
+  relocate(id: string, targetId: string | undefined, first: 'target' | 'moved' = 'target') {
+    const node = this.node(id), target = targetId === undefined ? undefined : this.node(targetId);
+    if (!node || this.busy || (targetId !== undefined && !target) || (target && this.contains(node, target.id))) return false;
+    if (target && !isFolder(target) && this.nodes.length >= MAX_LAYERS) return false;
+    this.changeLayers('relocate layer', () => {
+      const from = this.siblingsOf(id);
+      from.splice(from.indexOf(node), 1);
+      if (!target) this.root.push(node);
+      else if (isFolder(target)) target.children.push(node);
+      else {
+        const siblings = this.siblingsOf(target.id);
+        siblings[siblings.indexOf(target)] = this.newFolder(first === 'target' ? [node, target] : [target, node]);
+      }
+    });
+    return true;
+  }
+  /** Change a layer's or folder's properties as one undo step. */
+  updateLayer(id: string, patch: NodePatch) {
+    const node = this.node(id);
+    if (!node || this.busy) return false;
     this.changeLayers('layer properties', () => {
-      const entry = { ...layer.entry, ...patch };
+      const entry = { ...node.entry, ...patch };
       if (entry.blend === 'normal') delete entry.blend;
-      layer.entry = entry;
+      if (!entry.effects?.length) delete entry.effects;
+      node.entry = entry as never;
     });
     return true;
   }
   // ---------------------------------------------------------------- effects
-  private effectResult(layer: Layer, effect: LayerEffect) {
-    const bounds = layer.raster?.bounds();
-    if (!bounds) return undefined;
-    const rect = expandRect(bounds, effectMargin(effect));
-    return { image: applyLayerEffect(layer.raster!.read(rect), effect), x: rect.x, y: rect.y };
-  }
-  /** Show an effect on a raster layer without changing it; no effect clears the preview. */
-  previewEffect(id: string, effect?: LayerEffect) {
-    const layer = this.layer(id);
-    if (!layer) return false;
-    layer.preview = effect && layer.raster && !layer.missing && !this.busy ? this.effectResult(layer, effect) : undefined;
+  /** Show effects on a layer or folder while they are edited; no effects ends the preview. */
+  previewEffects(id: string, effects?: LayerEffect[]) {
+    const node = this.node(id);
+    if (!node) return false;
+    node.previewEffects = effects;
     this.emit('content');
-    return !!layer.preview;
+    return true;
   }
-  /** Apply an effect to a raster layer's pixels as one undo step. */
+  /** Write one effect into a raster layer's pixels as one undo step (flat image formats, which cannot keep live effects). */
   applyEffect(id: string, effect: LayerEffect) {
-    const layer = this.layer(id), raster = layer?.raster;
+    const layer = this.layer(id), raster = layer?.raster, bounds = raster?.bounds();
     if (!layer || !raster || layer.missing || this.busy) return false;
-    const result = this.effectResult(layer, effect);
-    layer.preview = undefined;
-    if (!result) { this.emit('content'); return false; }
+    layer.previewEffects = undefined;
+    if (!bounds) { this.emit('content'); return false; }
+    const rect = expandRect(bounds, effectMargin(effect)), image = applyLayerEffect(raster.read(rect), effect);
     const recorder = new TileRecorder(raster);
-    recorder.captureRect({ x: result.x, y: result.y, width: result.image.width, height: result.image.height });
-    raster.write(result.x, result.y, result.image);
+    recorder.captureRect(rect);
+    raster.write(rect.x, rect.y, image);
     const applied = this.record(recorder.command(`${effect.kind} effect`), 'content');
     if (!applied) this.emit('content');
     return applied;
   }
-  setActiveLayer(id: string) { if (this.layer(id) && !this.busy) { this.deselect(); this.activeLayerId = id; this.emit('layers', 'state'); } }
+  setActiveLayer(id: string) { if (this.node(id) && !this.busy) { this.deselect(); this.activeLayerId = id; this.emit('layers', 'state'); } }
 
   // ---------------------------------------------------------------- persistence
   serialize(compact = false) {
-    this.doc.layers = this.layers.map((layer) => layer.entry);
-    this.doc.state.layer = Math.max(0, this.layers.findIndex((layer) => layer.id === this.activeLayerId));
+    const toDoc = (nodes: LayerNode[]): DocNode[] => nodes.map((node) => isFolder(node) ? { ...node.entry, children: toDoc(node.children) } : node.entry);
+    this.doc.layers = toDoc(this.root);
+    this.doc.state.layer = Math.max(0, this.nodes.findIndex((node) => node.id === this.activeLayerId));
     return serializeDocument(this.doc, { compact });
   }
   layerVersion(layer: Layer) { return layer.raster?.version ?? layer.vector?.version ?? 0; }
   isLayerDirty(layer: Layer) { return !layer.missing && this.layerVersion(layer) !== layer.savedVersion; }
   private signature() {
-    return this.persistState ? this.serialize() : JSON.stringify(this.layers.map((layer) => [layer.id, layer.entry]));
+    return this.persistState ? this.serialize() : JSON.stringify(this.nodes.map((node) => [node.id, node.entry, isFolder(node) ? node.children.map((child) => child.id) : []]));
   }
   get dirty() { return this.layers.some((layer) => this.isLayerDirty(layer)) || this.signature() !== this.savedSignature; }
 
@@ -576,16 +697,74 @@ export class VisualEditor {
     }
     return surface.read(rect);
   }
-  /** Composite visible layers (straight alpha) — for export, thumbnails and flat image formats. */
+  /** Composite the visible tree (straight alpha) — for export, thumbnails and flat image formats. */
   flatten(rect: Rect = { x: 0, y: 0, width: this.width, height: this.height }, background?: string): RGBAImage {
     const out = new Uint8ClampedArray(rect.width * rect.height * 4);
     if (background) { const [r, g, b] = parseColor(background); for (let i = 0; i < out.length; i += 4) { out[i] = r; out[i + 1] = g; out[i + 2] = b; out[i + 3] = 255; } }
-    for (const layer of this.layers) {
-      if (!layer.entry.visible || layer.missing || layer.entry.opacity <= 0) continue;
-      blendPixels(out, this.layerPixels(layer, rect).data, layer.entry.blend, layer.entry.opacity);
-    }
+    this.composeNodes(this.root, rect, out);
     return { width: rect.width, height: rect.height, data: out };
   }
+  /** Blend nodes, bottom to top, onto `out` (covering `rect`). */
+  private composeNodes(nodes: LayerNode[], rect: Rect, out: Uint8ClampedArray) {
+    for (const node of nodes) {
+      if (!node.entry.visible || node.entry.opacity <= 0 || (!isFolder(node) && node.missing)) continue;
+      blendPixels(out, this.nodePixels(node, rect), node.entry.blend, node.entry.opacity);
+    }
+  }
+  /** A node as drawn (effects applied, folder composited) inside `rect`, before its own opacity and blend. */
+  private nodePixels(node: LayerNode, rect: Rect): Uint8ClampedArray {
+    if (this.effectsOf(node).length) {
+      const result = this.effectImage(node);
+      return result ? crop(result, rect) : new Uint8ClampedArray(rect.width * rect.height * 4);
+    }
+    if (!isFolder(node)) return this.layerPixels(node, rect).data;
+    const out = new Uint8ClampedArray(rect.width * rect.height * 4);
+    this.composeNodes(node.children, rect, out);
+    return out;
+  }
+  /** Bounds of a node's drawn content, effects included; undefined when empty. */
+  nodeBounds(node: LayerNode): Rect | undefined {
+    let bounds: Rect | undefined;
+    if (isFolder(node)) { for (const child of node.children) if (child.entry.visible) bounds = unionRect(bounds, this.nodeBounds(child)); }
+    else if (node.raster) bounds = node.raster.bounds();
+    else if (node.vector?.strokes.length) bounds = node.vector.strokes.map(strokeBounds).reduce((a, b) => unite(a, b));
+    if (!bounds) return undefined;
+    const margin = this.effectsOf(node).reduce((sum, effect) => sum + effectMargin(effect), 0);
+    return margin ? expandRect(bounds, margin) : bounds;
+  }
+  /** What a node's effects depend on, so cached results are reused until something changes. */
+  private nodeKey(node: LayerNode): string {
+    const own = `${node.id}:${JSON.stringify(node.entry)}:${JSON.stringify(node.previewEffects ?? null)}`;
+    return isFolder(node) ? `${own}[${node.children.map((child) => this.nodeKey(child)).join(',')}]` : `${own}:${this.layerVersion(node)}`;
+  }
+  /** A node with live effects, rendered on the CPU in document space and cached. Undefined when it is empty. */
+  effectImage(node: LayerNode): EffectImage | undefined {
+    const key = this.nodeKey(node), cached = this.effectCache.get(node);
+    if (cached?.key === key) return cached.result;
+    const rect = this.nodeBounds(node);
+    let result: EffectImage | undefined;
+    if (rect) {
+      let image: RGBAImage;
+      if (isFolder(node)) { const data = new Uint8ClampedArray(rect.width * rect.height * 4); this.composeNodes(node.children, rect, data); image = { width: rect.width, height: rect.height, data }; }
+      else image = this.layerPixels(node, rect);
+      for (const effect of this.effectsOf(node)) image = applyLayerEffect(image, effect);
+      result = { image, x: rect.x, y: rect.y };
+    }
+    this.effectCache.set(node, { key, result });
+    return result;
+  }
+}
+
+/** The part of a document-space image inside `rect` (transparent elsewhere). */
+function crop(source: EffectImage, rect: Rect) {
+  const out = new Uint8ClampedArray(rect.width * rect.height * 4), { image } = source;
+  const x0 = Math.max(rect.x, source.x), x1 = Math.min(rect.x + rect.width, source.x + image.width);
+  if (x1 <= x0) return out;
+  for (let y = Math.max(rect.y, source.y); y < Math.min(rect.y + rect.height, source.y + image.height); y++) {
+    const from = ((y - source.y) * image.width + (x0 - source.x)) * 4;
+    out.set(image.data.subarray(from, from + (x1 - x0) * 4), ((y - rect.y) * rect.width + (x0 - rect.x)) * 4);
+  }
+  return out;
 }
 
 const quadArea = (q: Quad) => Math.abs(q.reduce((sum, p, i) => { const n = q[(i + 1) % 4]; return sum + p[0] * n[1] - n[0] * p[1]; }, 0)) / 2;

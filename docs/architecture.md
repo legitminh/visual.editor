@@ -30,12 +30,16 @@ A visual document is a **page folder**. The main file `name.visual` is plain tex
 \image_editor_state[tool=brush, color=#202733, brush=app.asset/editor.visual/brushes/basic-6-details.vbrush, brush_size=6, eraser=…, eraser_size=40, layer=1, recent=#…]
 \image_editor_brushes[app.asset/editor.visual/brushes/basic-1.vbrush, …]
 \image_editor_raster[sketch.background.png, 0, 0, name=Background]
-\image_editor_vector[sketch.ink.svg, 0, 0, name=Ink, opacity=0.8]
+\image_editor_folder[name=Sky, blend=multiply, \image_editor_effect[shadow, x=8, y=8, blur=8, color=#000000, opacity=0.5], [
+  \image_editor_raster[sketch.clouds.png, 0, 0, name=Clouds]
+  \image_editor_vector[sketch.ink.svg, 0, 0, name=Ink, opacity=0.8, \image_editor_effect[blur, radius=2]]
+]]
 ```
 
-* Lines lower in the file are drawn on top.
-* Layer arguments: `file, top_left_x, top_left_y`, then optional `name=`, `opacity=`, `hidden`, `locked`.
-* `\image_editor[\c[…]\s[…]\b[…]\r[…]\v[…]]` is the compact domain operator. Both forms parse to the same model, and `serializeDocument(doc, { compact: true })` writes the compact one.
+* Lines lower in the file are drawn on top, inside every folder too.
+* Layers form a tree. `\image_editor_folder[…]` ends with a bracketed list of its children (layers or folders, one per line). A folder draws as one layer: its children are composited on their own, so their blend modes only mix with what is below them inside the folder, and the result is blended into the folder's parent.
+* Layer arguments: `file, top_left_x, top_left_y`; folder arguments start with an optional plain name. Both take optional `name=`, `opacity=`, `blend=`, `hidden`, `locked` and any number of `\image_editor_effect[kind, …]` live effects (`blur` radius; `stroke` width, color, opacity; `shadow` x, y, blur, color, opacity; `color` brightness, contrast, saturation, hue), applied in order when drawn. Everything that affects how the document looks is in this file, so it redraws the same anywhere.
+* `\image_editor[\c[…]\s[…]\b[…]\r[…]\v[…]\f[…]]` is the compact domain operator (`\e[…]` for effects). Both forms parse to the same model, and `serializeDocument(doc, { compact: true })` writes the compact one.
 * Arguments are separated by commas or newlines, so any command can span lines. Use `"quotes"` for values that contain commas or brackets.
 * Text that isn't an editor command (comments, notes) is kept at the top of the file.
 * `\image_editor_config` holds the document's configuration: canvas size, history limits, palette. `\image_editor_state` records the user's choices (tool, colour, brushes, sizes, active layer, recent colours), so reopening a document picks up where the user left off.
@@ -52,7 +56,7 @@ Raster layer files are PNGs cropped to their content. The crop offset is written
 
 Measured on one CPU core in Node: 38 µs per input sample with an 8 px brush and 264 µs with a 200 px soft brush. Both are well within a 120 Hz frame budget.
 
-* **Layer effects** (`raster/effects.ts`): blur, outside stroke, drop shadow and colour correction, computed on the CPU so every webview gives the same pixels. `previewEffect` shows the result in place of a raster layer without changing it; `applyEffect` writes it back as one undo step.
+* **Layer effects** (`raster/effects.ts`): blur, outside stroke, drop shadow and colour correction, computed on the CPU so every webview gives the same pixels. Live effects on layers and folders are rendered by `effectImage` and cached until the node, its pixels or its children change. `previewEffects` shows an edited list without saving it; `applyEffect` writes one effect into a raster layer's pixels (for flat formats that cannot keep live effects).
 
 ## Vector engine (`src/vector`)
 
@@ -90,7 +94,7 @@ Strokes store their samples and brush parameters. The outline is drawn as consis
 
 ## Renderer (`src/render`)
 
-`CanvasRenderer` keeps a backing canvas per raster layer and uploads only the tiles that changed (`putImageData`). On each animation frame it composites the visible layers into a canvas the size of the viewport under one transform. Zooming and panning never touch layer pixels. Vector layers are drawn from cached `Path2D`s, and translucent or blended vector layers are composited through a scratch canvas. Layer blend modes (`blend=multiply` in the main file) use Canvas 2D composite operations; over a transparent background the stack is drawn on an isolated group canvas first, so layers blend with each other and not with the checkerboard. `flatten` applies the same W3C blend formulas on the CPU.
+`CanvasRenderer` keeps a backing canvas per raster layer and uploads only the tiles that changed (`putImageData`). On each animation frame it walks the layer tree and composites it into a canvas the size of the viewport under one transform; a folder gets its own group canvas when something in it blends or it is translucent, and nodes with live effects are drawn from the editor's cached CPU result. Zooming and panning never touch layer pixels. Vector layers are drawn from cached `Path2D`s, and translucent or blended vector layers are composited through a scratch canvas. Layer blend modes (`blend=multiply` in the main file) use Canvas 2D composite operations; over a transparent background the stack is drawn on an isolated group canvas first, so layers blend with each other and not with the checkerboard. `flatten` applies the same W3C blend formulas on the CPU.
 
 ## Work plan
 

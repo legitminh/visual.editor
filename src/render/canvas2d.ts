@@ -1,4 +1,4 @@
-import type { Layer, TransformTarget, VisualEditor } from '../editor';
+import { isFolder, type Layer, type LayerNode, type TransformTarget, type VisualEditor } from '../editor';
 import { warpImage } from '../transform/homography';
 import { compositeOperation } from './blend';
 import type { ViewTransform } from '../input/view';
@@ -27,7 +27,7 @@ export class CanvasRenderer {
   private backings = new Map<string, Backing>();
   private paths = new WeakMap<VectorStroke, { length: number; path: Path2D }>();
   private scratch?: HTMLCanvasElement;
-  private group?: HTMLCanvasElement;
+  private groups: HTMLCanvasElement[] = [];
   private sources = new WeakMap<object, HTMLCanvasElement>();
   private warped = new WeakMap<object, { version: number; canvas: HTMLCanvasElement; rect: Rect }>();
   private frame = 0;
@@ -116,51 +116,72 @@ export class CanvasRenderer {
     context.fillRect(...docRect);
     context.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY);
     context.imageSmoothingEnabled = view.zoom < 2;
-    const session = editor.transform, layerTransform = [dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY] as const;
-    // Blend modes mix with the layers below, not with the checkerboard: isolate the stack on a transparent group.
-    const isolate = !editor.doc.config.background && editor.layers.some((layer) => layer.entry.visible && !layer.missing && (layer.entry.blend ?? 'normal') !== 'normal');
-    let target = context;
+    // Blend modes mix with the nodes below them, not with the checkerboard: isolate the root on a transparent group.
+    const isolate = !editor.doc.config.background && editor.root.some((node) => node.entry.visible && (node.entry.blend ?? 'normal') !== 'normal');
     if (isolate) {
-      const group = this.group = this.sized(this.group, canvas);
-      target = group.getContext('2d')!;
-      target.setTransform(1, 0, 0, 1, 0, 0); target.globalAlpha = 1; target.globalCompositeOperation = 'source-over';
-      target.clearRect(0, 0, group.width, group.height);
-      target.setTransform(...layerTransform);
-      target.imageSmoothingEnabled = view.zoom < 2;
-    }
-    for (const layer of editor.layers) {
-      if (!layer.entry.visible || layer.missing) continue;
-      const alpha = layer.entry.opacity, operation = compositeOperation(layer.entry.blend);
-      if (layer.raster) {
-        target.globalAlpha = alpha; target.globalCompositeOperation = operation;
-        const preview = layer.preview;
-        if (preview) target.drawImage(this.canvasFor(preview.image), preview.x, preview.y);
-        else {
-          const backing = this.backing(layer);
-          target.drawImage(backing.canvas, backing.rect.x, backing.rect.y);
-          const lifted = session?.targets.find((item) => item.layer === layer && item.image);
-          if (lifted) this.drawTransformed(target, lifted);
-        }
-      } else if (layer.vector) {
-        if (alpha >= 1 && operation === 'source-over') { target.globalCompositeOperation = operation; this.drawVector(target, layer, 1); }
-        else {
-          // Strokes of one layer combine normally; the finished layer is then blended as a whole.
-          const scratch = this.scratch = this.sized(this.scratch, canvas);
-          const sc = scratch.getContext('2d')!;
-          sc.setTransform(1, 0, 0, 1, 0, 0); sc.clearRect(0, 0, scratch.width, scratch.height);
-          sc.setTransform(...layerTransform);
-          this.drawVector(sc, layer, 1);
-          target.save(); target.setTransform(1, 0, 0, 1, 0, 0); target.globalAlpha = alpha; target.globalCompositeOperation = operation; target.drawImage(scratch, 0, 0); target.restore();
-        }
-      }
-    }
-    target.globalCompositeOperation = 'source-over';
-    if (isolate) { context.globalAlpha = 1; context.setTransform(1, 0, 0, 1, 0, 0); context.drawImage(this.group!, 0, 0); }
+      const group = this.groupCanvas(0);
+      this.drawNodes(group, editor.root, 1);
+      context.globalAlpha = 1; context.setTransform(1, 0, 0, 1, 0, 0); context.drawImage(group.canvas, 0, 0);
+    } else this.drawNodes(context, editor.root, 1);
     context.globalAlpha = 1;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.strokeStyle = this.options.border; context.lineWidth = 1;
     context.strokeRect(Math.round(docRect[0]) + 0.5, Math.round(docRect[1]) + 0.5, Math.round(docRect[2]) - 1, Math.round(docRect[3]) - 1);
     if (this.overlay) { context.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY); this.overlay(context, view); }
+  }
+
+  /** A cleared, viewport-sized canvas for compositing a folder at `depth`, set to document space. */
+  private groupCanvas(depth: number) {
+    const canvas = this.groups[depth] = this.sized(this.groups[depth], this.canvas), context = canvas.getContext('2d')!, { view } = this, dpr = this.options.devicePixelRatio;
+    context.setTransform(1, 0, 0, 1, 0, 0); context.globalAlpha = 1; context.globalCompositeOperation = 'source-over';
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY);
+    context.imageSmoothingEnabled = view.zoom < 2;
+    return context;
+  }
+  /** Draw a screen-space canvas onto `target` with a node's opacity and blend. */
+  private composite(target: Canvas2D, source: HTMLCanvasElement, node: LayerNode) {
+    target.save(); target.setTransform(1, 0, 0, 1, 0, 0);
+    target.globalAlpha = node.entry.opacity; target.globalCompositeOperation = compositeOperation(node.entry.blend);
+    target.drawImage(source, 0, 0); target.restore();
+  }
+  /** Draw nodes bottom to top. Folders composite their children on their own group; effects come from the editor's CPU cache. */
+  private drawNodes(target: Canvas2D, nodes: LayerNode[], depth: number) {
+    const { editor } = this, session = editor.transform;
+    for (const node of nodes) {
+      if (!node.entry.visible || (!isFolder(node) && node.missing)) continue;
+      const alpha = node.entry.opacity, operation = compositeOperation(node.entry.blend);
+      if (editor.effectsOf(node).length) {
+        const result = editor.effectImage(node);
+        if (!result) continue;
+        target.globalAlpha = alpha; target.globalCompositeOperation = operation;
+        target.drawImage(this.canvasFor(result.image), result.x, result.y);
+      } else if (isFolder(node)) {
+        // A folder only needs its own group when something inside blends, or it is translucent or blended itself.
+        const grouped = alpha < 1 || operation !== 'source-over' || node.children.some((child) => child.entry.visible && (child.entry.blend ?? 'normal') !== 'normal');
+        if (!grouped) { this.drawNodes(target, node.children, depth); continue; }
+        const group = this.groupCanvas(depth);
+        this.drawNodes(group, node.children, depth + 1);
+        this.composite(target, group.canvas, node);
+      } else if (node.raster) {
+        target.globalAlpha = alpha; target.globalCompositeOperation = operation;
+        const backing = this.backing(node);
+        target.drawImage(backing.canvas, backing.rect.x, backing.rect.y);
+        const lifted = session?.targets.find((item) => item.layer === node && item.image);
+        if (lifted) this.drawTransformed(target, lifted);
+      } else if (node.vector) {
+        if (alpha >= 1 && operation === 'source-over') { target.globalAlpha = 1; target.globalCompositeOperation = operation; this.drawVector(target, node, 1); }
+        else {
+          // Strokes of one layer combine normally; the finished layer is then blended as a whole.
+          const scratch = this.scratch = this.sized(this.scratch, this.canvas), sc = scratch.getContext('2d')!, { view } = this, dpr = this.options.devicePixelRatio;
+          sc.setTransform(1, 0, 0, 1, 0, 0); sc.clearRect(0, 0, scratch.width, scratch.height);
+          sc.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY);
+          this.drawVector(sc, node, 1);
+          this.composite(target, scratch, node);
+        }
+      }
+    }
+    target.globalAlpha = 1; target.globalCompositeOperation = 'source-over';
   }
 
   private canvasFor(image: RGBAImage) {

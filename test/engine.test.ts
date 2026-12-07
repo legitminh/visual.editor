@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   parseDocument, serializeDocument, TiledSurface, RasterStroke, defaultBrush, TILE, encodePng, decodePng, VisualEditor,
   importBrush, serializeBrush, parseBrush, kritaBasicFiles, InputController, fromPointerEvents, type RawPointer, History, polygonMask,
-  parseVector, serializeVector, VectorLayerData, readPngText, type BlendMode
+  parseVector, serializeVector, VectorLayerData, readPngText, isFolder, type BlendMode, type LayerEntry, type DocFolder, type Folder
 } from '../src/index';
 
 const alphaAt = (surface: TiledSurface, x: number, y: number) => surface.read({ x, y, width: 1, height: 1 }).data[3];
@@ -24,7 +24,8 @@ test('document syntax round-trips, keeps notes, and supports the compact domain 
   assert.deepEqual(doc.config.palette, ['#112233', '#ffffff']);
   assert.deepEqual(doc.brushes, ['app.asset/editor.visual/brushes/basic-1.vbrush', 'odd, name.vbrush']);
   assert.equal(doc.layers.length, 2);
-  assert.deepEqual([doc.layers[0].x, doc.layers[0].y, doc.layers[0].name], [10, -4, 'Background']);
+  const background = doc.layers[0] as LayerEntry;
+  assert.deepEqual([background.x, background.y, background.name], [10, -4, 'Background']);
   assert.equal(doc.layers[1].visible, false); assert.equal(doc.layers[1].opacity, 0.5);
   assert.deepEqual(doc.notes, ['my sketch notes']);
   const again = parseDocument(serializeDocument(doc));
@@ -289,10 +290,10 @@ test('layer blend modes persist and flatten like Canvas 2D', async () => {
 test('layer effects preview without changing pixels, then apply as one undo step', () => {
   const editor = VisualEditor.fromImages('fx', 100, 100, [{ name: 'square', visible: true, opacity: 1, x: 40, y: 40, image: { width: 20, height: 20, data: new Uint8ClampedArray(20 * 20 * 4).map((_, i) => i % 4 === 0 || i % 4 === 3 ? 255 : 0) } }]);
   const layer = editor.layers[0], surface = layer.raster!, at = (x: number, y: number) => [...surface.read({ x, y, width: 1, height: 1 }).data];
-  assert.ok(editor.previewEffect(layer.id, { kind: 'blur', radius: 9 }));
-  assert.ok(layer.preview && layer.preview.x < 40);
+  assert.ok(editor.previewEffects(layer.id, [{ kind: 'blur', radius: 9 }]));
+  assert.ok(editor.flatten().data[(50 * 100 + 38) * 4 + 3] > 0, 'the preview is drawn');
   assert.equal(at(38, 50)[3], 0, 'preview leaves the layer unchanged');
-  editor.previewEffect(layer.id); assert.equal(layer.preview, undefined);
+  editor.previewEffects(layer.id); assert.equal(editor.flatten().data[(50 * 100 + 38) * 4 + 3], 0);
 
   assert.ok(editor.applyEffect(layer.id, { kind: 'blur', radius: 9 }));
   assert.ok(at(38, 50)[3] > 0 && at(38, 50)[3] < 255, 'blur spreads past the edge');
@@ -313,4 +314,105 @@ test('layer effects preview without changing pixels, then apply as one undo step
   editor.applyEffect(layer.id, { kind: 'color', brightness: 0, contrast: 0, saturation: 0, hue: 120 });
   { const [r, g, b] = at(50, 50); assert.ok(g > 80 && r < 20 && b < 20, 'hue +120° turns red green'); }
   editor.undo(); assert.deepEqual(at(50, 50), [255, 0, 0, 255]);
+});
+
+const solid = (width: number, height: number, rgba: number[]) => ({ width, height, data: new Uint8ClampedArray(width * height * 4).map((_, i) => rgba[i % 4]) });
+
+test('folders nest in the main file with live effects, in full and compact syntax', () => {
+  const text = `\\image_editor_config[width=100, height=100]
+\\image_editor_raster[doc.base.png, 0, 0, name=Base]
+\\image_editor_folder[sky, blend=multiply, opacity=0.5, \\image_editor_effect[shadow, x=4, y=-2, blur=3, color=#112233, opacity=0.25], [
+  \\image_editor_raster[doc.a.png, 0, 0, \\image_editor_effect[blur, radius=6]]
+  \\image_editor_folder[name="inner, deep", hidden, []]
+  \\image_editor_vector[doc.b.svg, 0, 0, blend=screen]
+]]
+`;
+  const doc = parseDocument(text);
+  assert.equal(doc.layers.length, 2);
+  const sky = doc.layers[1] as DocFolder;
+  assert.deepEqual([sky.kind, sky.name, sky.blend, sky.opacity], ['folder', 'sky', 'multiply', 0.5]);
+  assert.deepEqual(sky.effects, [{ kind: 'shadow', x: 4, y: -2, blur: 3, color: '#112233', opacity: 0.25 }]);
+  assert.deepEqual(sky.children.map((child) => child.kind), ['raster', 'folder', 'vector']);
+  assert.deepEqual((sky.children[0] as LayerEntry).effects, [{ kind: 'blur', radius: 6 }]);
+  const inner = sky.children[1] as DocFolder;
+  assert.deepEqual([inner.name, inner.visible, inner.children.length], ['inner, deep', false, 0]);
+  const full = serializeDocument(doc);
+  assert.match(full, /\\image_editor_folder\[name=sky, opacity=0\.5, blend=multiply, \\image_editor_effect\[shadow, x=4, y=-2, blur=3, color=#112233, opacity=0\.25\], \[\n  \\image_editor_raster\[doc\.a\.png, 0, 0, \\image_editor_effect\[blur, radius=6\]\]\n  \\image_editor_folder\[name="inner, deep", hidden, \[\]\]\n/);
+  assert.deepEqual(parseDocument(full).layers, doc.layers);
+  const compact = serializeDocument(doc, { compact: true });
+  assert.match(compact, /\\f\[name=sky, .*\\e\[shadow/);
+  assert.deepEqual(parseDocument(compact).layers, doc.layers);
+});
+
+test('a folder composites its children on their own, then blends as one layer', () => {
+  const editor = VisualEditor.fromImages('tree', 1, 1, [
+    { name: 'base', visible: true, opacity: 1, image: solid(1, 1, [200, 100, 50, 255]) },
+    { name: 'a', visible: true, opacity: 1, image: solid(1, 1, [128, 255, 0, 255]) },
+    { name: 'b', visible: true, opacity: 1, image: solid(1, 1, [255, 255, 255, 255]) }
+  ]);
+  const [, a, b] = editor.layers;
+  const folder = editor.enfolder(a.id)!;
+  assert.ok(editor.relocate(b.id, folder.id));
+  assert.deepEqual(folder.children.map((child) => child.id), [a.id, b.id], 'relocating into a folder puts the layer on top');
+  // Inside the folder, b multiplies a only; the base below the folder is not involved.
+  editor.updateLayer(b.id, { blend: 'multiply' });
+  assert.deepEqual([...editor.flatten().data], [128, 255, 0, 255]);
+  editor.updateLayer(folder.id, { blend: 'multiply' });
+  assert.deepEqual([...editor.flatten().data], [100, 100, 0, 255]);
+  editor.updateLayer(folder.id, { visible: false });
+  assert.deepEqual([...editor.flatten().data], [200, 100, 50, 255]);
+  editor.undo(); editor.undo(); editor.undo();
+  assert.equal(folder.entry.blend, undefined); assert.equal(b.entry.blend, undefined);
+  assert.equal(editor.beginStroke(0, 0, 1, 'brush'), true, 'layers inside a visible folder can be painted'); editor.cancelStroke();
+  editor.updateLayer(folder.id, { locked: true });
+  editor.setActiveLayer(b.id);
+  assert.equal(editor.beginStroke(0, 0, 1, 'brush'), false, 'a locked folder locks its children');
+});
+
+test('relocate, en-folder and de-folder reshape the tree and undo as single steps', () => {
+  const editor = VisualEditor.create('doc', 10, 10);
+  const one = editor.layers[0], two = editor.addLayer('raster', 'two')!, three = editor.addLayer('raster', 'three')!;
+  const ids = () => JSON.stringify(editor.root.map(function shape(node): unknown { return isFolder(node) ? { [node.entry.name!]: node.children.map(shape) } : node.entry.name; }));
+  assert.equal(ids(), '["Layer 1","two","three"]');
+  assert.ok(editor.relocate(three.id, one.id, 'moved'));
+  assert.equal(ids(), '[{"folder 1":["Layer 1","three"]},"two"]', 'picking a layer makes a folder in its place; the moved layer is on top');
+  editor.undo(); assert.equal(ids(), '["Layer 1","two","three"]');
+  editor.redo();
+  const folder = editor.root[0] as Folder;
+  assert.ok(editor.relocate(two.id, one.id, 'target'));
+  assert.equal(ids(), '[{"folder 1":[{"folder 2":["two","Layer 1"]},"three"]}]');
+  assert.equal(editor.relocate(folder.id, two.id), false, 'a folder cannot move into itself');
+  assert.ok(editor.defolder(three.id));
+  assert.equal(ids(), '[{"folder 1":[{"folder 2":["two","Layer 1"]}]},"three"]');
+  assert.ok(editor.moveLayer(three.id, -1));
+  assert.equal(ids(), '["three",{"folder 1":[{"folder 2":["two","Layer 1"]}]}]');
+  const wrap = editor.enfolder(three.id)!;
+  assert.equal(ids(), '[{"folder 3":["three"]},{"folder 1":[{"folder 2":["two","Layer 1"]}]}]');
+  assert.ok(editor.relocate(wrap.id, undefined));
+  assert.equal(ids(), '[{"folder 1":[{"folder 2":["two","Layer 1"]}]},{"folder 3":["three"]}]', 'root as the parent puts it on top');
+  assert.equal(editor.removeLayer(folder.id), true);
+  assert.equal(ids(), '[{"folder 3":["three"]}]');
+  assert.equal(editor.removeLayer(wrap.id), false, 'the last layer cannot be deleted');
+  const main = editor.serialize();
+  assert.match(main, /\\image_editor_folder\[name=folder 3, \[\n  \\image_editor_raster\[doc\.three\.png/);
+  for (let i = 0; i < 7; i++) editor.undo();
+  assert.equal(ids(), '["Layer 1","two","three"]');
+});
+
+test('live effects are drawn from the main file, on layers and folders, and reopen identically', async () => {
+  const editor = VisualEditor.fromImages('fx', 60, 60, [{ name: 'square', visible: true, opacity: 1, x: 20, y: 20, image: solid(20, 20, [255, 0, 0, 255]) }]);
+  const layer = editor.layers[0];
+  editor.updateLayer(layer.id, { effects: [{ kind: 'stroke', width: 3, color: '#0000ff', opacity: 1 }] });
+  const at = (x: number, y: number) => [...editor.flatten({ x, y, width: 1, height: 1 }).data];
+  assert.deepEqual(at(18, 30), [0, 0, 255, 255]); assert.deepEqual(at(30, 30), [255, 0, 0, 255]);
+  assert.deepEqual([...layer.raster!.read({ x: 18, y: 30, width: 1, height: 1 }).data], [0, 0, 0, 0], 'pixels stay untouched');
+  const folder = editor.enfolder(layer.id)!;
+  editor.updateLayer(folder.id, { effects: [{ kind: 'shadow', x: 10, y: 0, blur: 0, color: '#000000', opacity: 1 }] });
+  assert.deepEqual(at(50, 30), [0, 0, 0, 255], 'the folder shadow follows the stroked child');
+  editor.persistState = true;
+  const reopened = await VisualEditor.open(editor.serialize(), { read: async () => undefined }, { base: 'fx' });
+  assert.deepEqual((reopened.root[0] as Folder).entry.effects, folder.entry.effects);
+  assert.deepEqual((reopened.root[0] as Folder).children[0].entry.effects, layer.entry.effects);
+  editor.updateLayer(layer.id, { effects: [] });
+  assert.equal(layer.entry.effects, undefined);
 });
