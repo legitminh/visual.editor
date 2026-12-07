@@ -500,3 +500,43 @@ test('an image tree becomes a new visual document, and exportFiles gives every f
   assert.equal(exported.files.length, 2);
   assert.ok(!editor.dirty, 'exporting does not change the document');
 });
+
+test('highlighter, line and shape draw fixed-width strokes on vector layers, with ink and saved settings', () => {
+  const editor = VisualEditor.create('page', 400, 300);
+  assert.equal(editor.beginStroke(10, 10, 1, 'line'), false, 'raster layers have no line tool');
+  editor.addLayer('vector');
+  editor.setPaint('line', { size: 6 });
+  assert.equal(editor.beginStroke(10, 10, 0.2, 'line'), true);
+  editor.strokeTo(50, 20, 0.5); editor.strokeTo(100, 12, 0.5, true);
+  assert.ok(editor.endStroke());
+  const vector = editor.activeLayer!.vector!;
+  assert.deepEqual(vector.strokes[0].points, [10, 10, 1, 100, 10, 1], 'a snapped line keeps only its two ends');
+  assert.equal(vector.strokes[0].color, 'currentColor');
+  assert.equal(vector.strokes[0].size, 6);
+
+  editor.setState({ shape: 'square' });
+  editor.beginStroke(200, 200, 1, 'shape'); editor.strokeTo(260, 230, 1); editor.endStroke();
+  const square = vector.strokes[1].points;
+  assert.deepEqual([square[0], square[1], square[6], square[7]], [200, 200, 230, 230], 'a square uses the shorter side');
+  editor.beginStroke(5, 5, 1, 'shape');
+  assert.equal(editor.endStroke(), false, 'a click with the shape tool draws nothing');
+  assert.equal(vector.strokes.length, 2);
+
+  editor.beginStroke(20, 100, 0.1, 'highlighter'); editor.strokeTo(80, 100, 0.1); editor.endStroke();
+  const highlight = vector.strokes[2];
+  assert.deepEqual([highlight.color, highlight.opacity, highlight.size, highlight.sizePressure], ['#ffd43b', 0.4, 20, false]);
+
+  editor.ink = '#ffffff';
+  const pixels = editor.layerPixels(editor.activeLayer!, { x: 50, y: 10, width: 1, height: 1 }).data;
+  assert.deepEqual([...pixels.slice(0, 3)], [255, 255, 255], 'ink strokes draw in the ink color');
+  assert.deepEqual(editor.state.recentColors, ['#ffd43b'], 'ink is not a recent color');
+
+  const svg = serializeVector(vector, 400, 300);
+  assert.match(svg, /fill="currentColor"/);
+  assert.equal(parseVector(svg).strokes[0].color, 'currentColor');
+  const reopened = parseDocument(editor.serialize());
+  assert.equal(reopened.state.shape, 'square');
+  assert.deepEqual(reopened.state.paints?.line, { size: 6, opacity: 1, color: 'currentColor' });
+  editor.resizeCanvas(400, 900);
+  assert.equal(editor.height, 900);
+});

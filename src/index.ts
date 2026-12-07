@@ -6,6 +6,7 @@ export * from './raster/paint';
 export * from './raster/selection';
 export * from './raster/effects';
 export * from './vector/vector';
+export * from './vector/shapes';
 export * from './brush/brush';
 export * from './brush/import';
 export * from './brush/presets';

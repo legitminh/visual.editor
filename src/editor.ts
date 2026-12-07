@@ -9,7 +9,8 @@ import { parseColor, polygonMask, RasterStroke, type ClipMask } from './raster/p
 import { clearMasked, extractMasked, stampImage } from './raster/selection';
 import { TiledSurface, TileRecorder, unionRect, type Rect, type RGBAImage } from './raster/surface';
 import { applyMatrix, isConvex, quadBounds, rectQuad, rectToQuad, warpImage, type Matrix3, type Quad } from './transform/homography';
-import { appendPoint, hitsStroke, isVectorFile, newStroke, parseVector, pointInPolygon, replaceStrokes, serializeVector, strokeBounds, VectorLayerData, type VectorStroke } from './vector/vector';
+import { INK, defaultPaint, isPaintTool, lineEnd, shapePoints, type PaintSettings, type PaintTool } from './vector/shapes';
+import { strokeId, appendPoint, hitsStroke, isVectorFile, newStroke, parseVector, pointInPolygon, replaceStrokes, serializeVector, strokeBounds, VectorLayerData, type VectorStroke } from './vector/vector';
 
 export interface Layer {
   id: string;
@@ -72,7 +73,7 @@ export interface TransformSession { from: Rect; quad: Quad; targets: TransformTa
 export interface SavedFile { name: string; data: Uint8Array | string; kind: LayerKind }
 export interface SaveResult { main: string; files: SavedFile[] }
 export type EditorChange = 'layers' | 'content' | 'history' | 'state' | 'selection' | 'brushes';
-export type ActiveTool = 'brush' | 'eraser';
+export type ActiveTool = 'brush' | 'eraser' | PaintTool;
 
 const MAX_LAYERS = 200;
 /** Id of the root folder. */
@@ -100,7 +101,11 @@ export class VisualEditor {
   activeLayerId = '';
   selection?: Selection;
   transform?: TransformSession;
-  private stroke?: { layer: Layer; raster?: RasterStroke; vector?: VectorStroke; erased?: Set<string>; vectorBefore?: VectorStroke[]; erase: boolean };
+  private stroke?: { layer: Layer; raster?: RasterStroke; vector?: VectorStroke; erased?: Set<string>; vectorBefore?: VectorStroke[]; erase: boolean;
+    /** Lines and shapes: the tool and where the drag started. */
+    figure?: { tool: 'line' | 'shape'; origin: [number, number] } };
+  /** The color `currentColor` strokes are drawn with; hosts may follow their theme. */
+  ink = '#202733';
   private listeners = new Set<(change: EditorChange) => void>();
   private savedSignature = '';
   /** When false (flat images), tool/colour choices do not make the document dirty. */
@@ -120,6 +125,17 @@ export class VisualEditor {
     const nodes = editor.nodes;
     editor.activeLayerId = (nodes[editor.doc.state.layer ?? -1] ?? editor.layers.at(-1))?.id ?? '';
     if (!editor.layers.length) editor.addLayerInternal('raster', 'Layer 1');
+    editor.savedSignature = editor.signature();
+    return editor;
+  }
+
+  /** A page of vector strokes (a standalone SVG drawing): one vector layer, opened as saved. Tool choices are not part of it. */
+  static vectorPage(base: string, width: number, height: number, strokes: VectorStroke[]) {
+    const editor = new VisualEditor(defaultDocument(width, height), base);
+    const layer = editor.addLayerInternal('vector', 'ink');
+    layer.vector!.strokes = strokes;
+    layer.savedVersion = layer.vector!.version;
+    editor.persistState = false;
     editor.savedSignature = editor.signature();
     return editor;
   }
@@ -242,7 +258,23 @@ export class VisualEditor {
   }
   get currentBrush() { return this.brush(this.state.brush); }
   get currentEraser() { return this.brush(this.state.eraser, true); }
-  brushSize(tool: ActiveTool) { return tool === 'eraser' ? this.state.eraserSize ?? this.currentEraser.size : this.state.brushSize ?? this.currentBrush.size; }
+  brushSize(tool: ActiveTool) {
+    if (isPaintTool(tool)) return this.paint(tool).size;
+    return tool === 'eraser' ? this.state.eraserSize ?? this.currentEraser.size : this.state.brushSize ?? this.currentBrush.size;
+  }
+  /** Highlighter, line and shape settings. */
+  paint(tool: PaintTool): PaintSettings { return { ...defaultPaint(tool), ...this.state.paints?.[tool] }; }
+  setPaint(tool: PaintTool, patch: Partial<PaintSettings>) { this.setState({ paints: { ...this.state.paints, [tool]: { ...this.paint(tool), ...patch } } }); }
+  /** A stroke color as drawn: `currentColor` is the ink. */
+  resolveColor(color: string) { return color === INK ? this.ink : color; }
+  /** Highlighter, line and shape draw on vector layers only. */
+  canPaint(tool: ActiveTool) { return !isPaintTool(tool) || !!this.activeLayer?.vector; }
+  /** Grow or shrink the canvas without an undo step (pages that extend as they are drawn on). */
+  resizeCanvas(width: number, height: number) {
+    if (width === this.width && height === this.height) return;
+    this.doc.config.width = width; this.doc.config.height = height;
+    this.emit('layers');
+  }
 
   // ---------------------------------------------------------------- state & brushes
   setState(patch: Partial<EditorState>) {
@@ -251,7 +283,7 @@ export class VisualEditor {
   }
   /** Recent colors are colors that were drawn with: picking or previewing a color does not add one. */
   private useColor(color: string) {
-    if (this.state.recentColors[0] === color) return;
+    if (color === INK || this.state.recentColors[0] === color) return;
     this.state.recentColors = [color, ...this.state.recentColors.filter((item) => item !== color)].slice(0, 12);
     this.emit('state');
   }
@@ -287,12 +319,23 @@ export class VisualEditor {
     this.cancelStroke();
     const layer = this.activeLayer;
     if (!layer || layer.missing || this.isLocked(layer.id) || !this.isShown(layer.id)) return false;
+    if (isPaintTool(tool)) {
+      if (!layer.vector) return false;
+      const paint = this.paint(tool);
+      const stroke: VectorStroke = { id: strokeId(), points: [], color: paint.color, size: paint.size, minSize: 1, sizePressure: false, opacity: paint.opacity, pressureGamma: 1 };
+      appendPoint(stroke, x, y, 1);
+      this.stroke = { layer, erase: false, vector: stroke, vectorBefore: layer.vector.strokes,
+        figure: tool === 'highlighter' ? undefined : { tool, origin: [x, y] } };
+      layer.vector.strokes = [...layer.vector.strokes, stroke]; layer.vector.touch();
+      this.emit('content');
+      return true;
+    }
     const brush = tool === 'eraser' ? this.currentEraser : this.currentBrush;
     const erase = tool === 'eraser' || brush.eraser, size = this.brushSize(tool);
     const clip = this.selection?.layerId === layer.id ? this.selection.clip : undefined;
     if (layer.raster) {
       const limit = { x: 0, y: 0, width: this.width, height: this.height };
-      this.stroke = { layer, erase, raster: new RasterStroke(layer.raster, { ...brush, opacity: tool === 'brush' ? (this.state.brushOpacity ?? brush.opacity) : brush.opacity }, this.state.color, erase, size, clip, limit) };
+      this.stroke = { layer, erase, raster: new RasterStroke(layer.raster, { ...brush, opacity: tool === 'brush' ? (this.state.brushOpacity ?? brush.opacity) : brush.opacity }, this.resolveColor(this.state.color), erase, size, clip, limit) };
       this.stroke.raster!.add({ x, y, pressure });
     } else if (layer.vector) {
       if (erase) {
@@ -309,10 +352,16 @@ export class VisualEditor {
     this.emit('content');
     return true;
   }
-  strokeTo(x: number, y: number, pressure: number) {
+  /** `snap` keeps lines at 45° steps. */
+  strokeTo(x: number, y: number, pressure: number, snap = false) {
     const stroke = this.stroke;
     if (!stroke) return;
-    if (stroke.raster) stroke.raster.add({ x, y, pressure });
+    if (stroke.figure && stroke.vector) {
+      const { tool, origin } = stroke.figure;
+      const points = tool === 'line' ? [origin, lineEnd(origin, [x, y], snap)] : shapePoints(this.state.shape ?? 'rectangle', origin, [x, y]);
+      stroke.vector.points = points.flatMap(([px, py]) => [px, py, 1]);
+      stroke.layer.vector!.touch();
+    } else if (stroke.raster) stroke.raster.add({ x, y, pressure });
     else if (stroke.erased) this.eraseVector(x, y, this.brushSize('eraser') / 2);
     else if (stroke.vector) { appendPoint(stroke.vector, x, y, pressure); stroke.layer.vector!.touch(); }
     this.emit('content');
@@ -333,10 +382,15 @@ export class VisualEditor {
     else {
       const vector = stroke.layer.vector!, after = vector.strokes;
       if (stroke.erased && !stroke.erased.size) return false;
+      // A shape needs an area; a click with the shape tool draws nothing.
+      if (stroke.figure?.tool === 'shape' && stroke.vector) {
+        const box = strokeBounds({ ...stroke.vector, size: 0, minSize: 0 });
+        if (box.width < 1 && box.height < 1) { vector.strokes = stroke.vectorBefore!; vector.touch(); this.emit('content'); return false; }
+      }
       vector.strokes = stroke.vectorBefore!;
       recorded = this.record(replaceStrokes(vector, after, stroke.erased ? 'erase strokes' : 'add stroke'), 'content');
     }
-    if (recorded && !stroke.erase) this.useColor(this.state.color);
+    if (recorded && !stroke.erase) this.useColor(stroke.vector?.color ?? this.state.color);
     return recorded;
   }
   cancelStroke() {
@@ -771,7 +825,7 @@ export class VisualEditor {
     if (layer.raster) return layer.raster.read(rect);
     const surface = new TiledSurface();
     for (const stroke of layer.vector?.strokes ?? []) {
-      const painter = new RasterStroke(surface, defaultBrush({ size: stroke.size, minSize: stroke.minSize, sizePressure: stroke.sizePressure, pressureGamma: stroke.pressureGamma, opacity: stroke.opacity, spacing: 0.05 }), stroke.color, false, undefined, undefined, rect);
+      const painter = new RasterStroke(surface, defaultBrush({ size: stroke.size, minSize: stroke.minSize, sizePressure: stroke.sizePressure, pressureGamma: stroke.pressureGamma, opacity: stroke.opacity, spacing: 0.05 }), this.resolveColor(stroke.color), false, undefined, undefined, rect);
       for (let i = 0; i < stroke.points.length; i += 3) painter.add({ x: stroke.points[i], y: stroke.points[i + 1], pressure: stroke.points[i + 2] });
       painter.finish();
     }

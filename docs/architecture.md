@@ -66,6 +66,16 @@ Measured on one CPU core in Node: 38 µs per input sample with an 8 px brush and
 
 Strokes store their samples and brush parameters. The outline is drawn as consistently wound circles plus tangent quads filled with the nonzero rule, so translucent strokes don't darken where they overlap themselves. The eraser removes whole strokes. Lasso selects whole strokes, which can then be moved, scaled or deleted.
 
+Paint tools (`src/vector/shapes.ts`) draw fixed-width strokes, and only on vector layers (`editor.canPaint(tool)`):
+
+* `highlighter`: a freehand stroke, by default 20 px, yellow and 40% opaque.
+* `line`: a straight stroke from where it starts to the pointer. With `snap` (Shift), its angle snaps to 45° steps.
+* `shape`: square, rectangle, circle or oval (`state.shape`), dragged from corner to corner and stored as a closed polyline, so it saves, erases and selects like any stroke. A shape with no area is discarded.
+
+Each paint tool keeps its own size, opacity and color in `state.paints` (`highlighter=20 0.4 #ffd43b` in the main file). The color `currentColor` (`INK`) is the host's ink: strokes keep it in their files, and the renderer resolves it through `editor.ink`, so a host can make it follow its theme.
+
+`VisualEditor.vectorPage(base, width, height, strokes)` builds an editor holding a single vector layer and no main file. Hosts use it to edit a plain vector SVG as a page; `resizeCanvas` grows or shrinks the page without adding an undo step.
+
 ## Transform (`src/transform`)
 
 `beginTransformSession(allLayers)` lifts the content to transform. That is the lasso-selected pixels, or the vector strokes lying entirely inside the lasso; with no selection it is the whole active layer, and with `allLayers` it is every editable layer. The session keeps a corner quad. Helpers edit that quad and `setTransformQuad` applies the result: `translateQuad`, `moveCorner` (stretch/shear, which gives a projective map), `moveEdge` (scale along one axis), `rotateQuad` and `scaleQuad`. Self-intersecting quads are rejected.
@@ -91,14 +101,14 @@ Strokes store their samples and brush parameters. The outline is drawn as consis
 * palm rejection after pen contact
 * stylus-only mode, where one finger pans
 * pan mode (space bar or middle button)
-* recovery when a release event is lost
+* recovery when a release event is lost: a new contact finishes the earlier stroke instead of cancelling it
 * smoothing
 
 `ViewTransform` handles conversion between screen and document coordinates, plus fit, clamped panning and zooming around a point.
 
 ## Renderer (`src/render`)
 
-`CanvasRenderer` keeps a backing canvas per raster layer and uploads only the tiles that changed (`putImageData`). On each animation frame it walks the layer tree and composites it into a canvas the size of the viewport under one transform; a folder gets its own group canvas when something in it blends or it is translucent, and nodes with live effects are drawn from the editor's cached CPU result. Zooming and panning never touch layer pixels. Vector layers are drawn from cached `Path2D`s, and translucent or blended vector layers are composited through a scratch canvas. Layer blend modes (`blend=multiply` in the main file) use Canvas 2D composite operations; over a transparent background the stack is drawn on an isolated group canvas first, so layers blend with each other and not with the checkerboard. `flatten` applies the same W3C blend formulas on the CPU.
+`CanvasRenderer` keeps a backing canvas per raster layer and uploads only the tiles that changed (`putImageData`). On each animation frame it walks the layer tree and composites it into a canvas the size of the viewport under one transform; a folder gets its own group canvas when something in it blends or it is translucent, and nodes with live effects are drawn from the editor's cached CPU result. Zooming and panning never touch layer pixels. Vector layers are drawn from cached `Path2D`s, and translucent or blended vector layers are composited through a scratch canvas. Layer blend modes (`blend=multiply` in the main file) use Canvas 2D composite operations; over a transparent background the stack is drawn on an isolated group canvas first, so layers blend with each other and not with the checkerboard. `flatten` applies the same W3C blend formulas on the CPU. With the `page` option there is no checkerboard or canvas border, and `pageColor` fills the area under the page; a host scrolls the page itself.
 
 ## Work plan
 

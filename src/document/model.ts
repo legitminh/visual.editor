@@ -1,9 +1,10 @@
 import { isBlendMode, type BlendMode } from '../render/blend';
+import { INK, PAINT_TOOLS, isShapeKind, type PaintSettings, type PaintTool, type ShapeKind } from '../vector/shapes';
 import type { LayerEffect } from '../raster/effects';
 import { formatCommand, formatValue, keyed, parseBoolean, parseCommands, parseNumber, positional, type Arg, type Command } from './syntax';
 
 export type LayerKind = 'raster' | 'vector';
-export type Tool = 'brush' | 'eraser' | 'lasso' | 'pan';
+export type Tool = 'brush' | 'eraser' | 'lasso' | 'pan' | PaintTool;
 
 /** Properties shared by layers and folders. Everything needed to redraw the document lives in the main file. */
 export interface NodeProps {
@@ -57,6 +58,10 @@ export interface EditorState {
   brushOpacity?: number;
   eraser?: string;
   eraserSize?: number;
+  /** Highlighter, line and shape settings; omitted ones use their defaults. */
+  paints?: Partial<Record<PaintTool, PaintSettings>>;
+  /** The shape the shape tool draws. */
+  shape?: ShapeKind;
   /** Index of the active layer or folder in the tree, depth first from the bottom (a folder precedes its children). */
   layer?: number;
   recentColors: string[];
@@ -84,8 +89,10 @@ export function defaultDocument(width = 1920, height = 1080): VisualDocument {
   };
 }
 
-const tools: Tool[] = ['brush', 'eraser', 'lasso', 'pan'];
+const tools: Tool[] = ['brush', 'eraser', 'lasso', 'pan', ...PAINT_TOOLS];
 const colorPattern = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
+/** Drawing colors may also be the host's ink (`currentColor`). */
+const inkColor = (value: string | undefined) => value === INK ? INK : value && colorPattern.test(value) ? value.toLowerCase() : undefined;
 const colors = (value?: string) => (value ?? '').split(/[\s|;]+/).filter((color) => colorPattern.test(color)).map((color) => color.toLowerCase());
 
 const effectPattern = /^\\(?:image_editor_effect|e)\[/;
@@ -177,7 +184,16 @@ function applyConfig(document: VisualDocument, options: Record<string, string>) 
 function applyState(document: VisualDocument, options: Record<string, string>) {
   const { state } = document;
   if (tools.includes(options.tool as Tool)) state.tool = options.tool as Tool;
-  if (options.color && colorPattern.test(options.color)) state.color = options.color.toLowerCase();
+  const color = inkColor(options.color);
+  if (color) state.color = color;
+  if (isShapeKind(options.shape)) state.shape = options.shape;
+  for (const tool of PAINT_TOOLS) {
+    // `highlighter=20 0.4 #ffd43b`: size, opacity, color.
+    const [size, opacity, paint] = (options[tool] ?? '').trim().split(/\s+/);
+    const parsed = inkColor(paint);
+    if (!options[tool] || !parsed) continue;
+    (state.paints ??= {})[tool] = { size: parseNumber(size, 3, 0.5, 5000), opacity: parseNumber(opacity, 1, 0, 1), color: parsed };
+  }
   if (options.brush) state.brush = options.brush;
   if (options.eraser) state.eraser = options.eraser;
   if (options.brush_size) state.brushSize = parseNumber(options.brush_size, 10, 0.5, 5000);
@@ -231,6 +247,11 @@ export function serializeDocument(document: VisualDocument, options: { compact?:
   if (state.brushOpacity !== undefined) stateArgs.push(['brush_opacity', round(state.brushOpacity)]);
   if (state.eraser) stateArgs.push(['eraser', state.eraser]);
   if (state.eraserSize !== undefined) stateArgs.push(['eraser_size', round(state.eraserSize)]);
+  if (state.shape) stateArgs.push(['shape', state.shape]);
+  for (const tool of PAINT_TOOLS) {
+    const paint = state.paints?.[tool];
+    if (paint) stateArgs.push([tool, `${round(paint.size)} ${round(paint.opacity)} ${paint.color}`]);
+  }
   if (state.layer !== undefined) stateArgs.push(['layer', state.layer]);
   if (state.recentColors.length) stateArgs.push(['recent', state.recentColors.join(' ')]);
   const compact = !!options.compact;

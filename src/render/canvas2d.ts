@@ -14,6 +14,10 @@ export interface RendererOptions {
   /** Outline around the document bounds. */
   border: string;
   devicePixelRatio: number;
+  /** A page: no checkerboard or border, so the host's own background shows through. */
+  page: boolean;
+  /** A page's own color, filled under its content (the area beside a zoomed-out page keeps the host's). */
+  pageColor?: string;
 }
 
 /**
@@ -25,7 +29,7 @@ export class CanvasRenderer {
   options: RendererOptions;
   private context: Canvas2D;
   private backings = new Map<string, Backing>();
-  private paths = new WeakMap<VectorStroke, { length: number; path: Path2D }>();
+  private paths = new WeakMap<VectorStroke, { points: number[]; length: number; path: Path2D }>();
   private scratch?: HTMLCanvasElement;
   private groups: HTMLCanvasElement[] = [];
   private sources = new WeakMap<object, HTMLCanvasElement>();
@@ -37,7 +41,7 @@ export class CanvasRenderer {
   overlay?: (context: Canvas2D, view: ViewTransform) => void;
 
   constructor(readonly canvas: HTMLCanvasElement, readonly editor: VisualEditor, readonly view: ViewTransform, options: Partial<RendererOptions> = {}) {
-    this.options = { checker: ['#ffffff', '#e3e3e3'], border: 'rgba(0,0,0,.35)', devicePixelRatio: globalThis.devicePixelRatio || 1, ...options };
+    this.options = { checker: ['#ffffff', '#e3e3e3'], border: 'rgba(0,0,0,.35)', devicePixelRatio: globalThis.devicePixelRatio || 1, page: false, ...options };
     this.context = canvas.getContext('2d', { alpha: true })!;
     this.unsubscribe = editor.on(() => this.request());
   }
@@ -88,21 +92,23 @@ export class CanvasRenderer {
 
   private path(stroke: VectorStroke) {
     const cached = this.paths.get(stroke);
-    if (cached && cached.length === stroke.points.length) return cached.path;
+    // Lines and shapes replace their points while dragging; freehand strokes append to them.
+    if (cached && cached.points === stroke.points && cached.length === stroke.points.length) return cached.path;
     const { circles, quads } = strokeOutline(stroke), path = new Path2D();
     for (const [x, y, r] of circles) { path.moveTo(x + r, y); path.arc(x, y, r, 0, Math.PI * 2); }
     for (const q of quads) { path.moveTo(q[0], q[1]); path.lineTo(q[2], q[3]); path.lineTo(q[4], q[5]); path.lineTo(q[6], q[7]); path.closePath(); }
-    this.paths.set(stroke, { length: stroke.points.length, path });
+    this.paths.set(stroke, { points: stroke.points, length: stroke.points.length, path });
     return path;
   }
 
   private drawVector(context: Canvas2D, layer: Layer, alpha: number) {
     for (const stroke of layer.vector!.strokes) {
-      context.globalAlpha = alpha * stroke.opacity; context.fillStyle = stroke.color;
+      context.globalAlpha = alpha * stroke.opacity; context.fillStyle = this.editor.resolveColor(stroke.color);
       context.fill(this.path(stroke), 'nonzero');
     }
   }
 
+  setOptions(patch: Partial<RendererOptions>) { Object.assign(this.options, patch); this.request(); }
   render() {
     const { context, canvas, view, editor } = this, dpr = this.options.devicePixelRatio;
     context.setTransform(1, 0, 0, 1, 0, 0);
@@ -111,9 +117,12 @@ export class CanvasRenderer {
     // Checkerboard in screen space so it stays crisp at every zoom.
     const [sx, sy] = view.toScreen(0, 0);
     const docRect = [sx * dpr, sy * dpr, editor.width * view.zoom * dpr, editor.height * view.zoom * dpr] as const;
-    if (editor.doc.config.background) { context.fillStyle = editor.doc.config.background; }
-    else { this.checker ??= this.makeChecker(); context.fillStyle = this.checker ?? this.options.checker[0]; }
-    context.fillRect(...docRect);
+    if (this.options.page && this.options.pageColor) { context.fillStyle = this.options.pageColor; context.fillRect(...docRect); }
+    if (!this.options.page) {
+      if (editor.doc.config.background) { context.fillStyle = editor.doc.config.background; }
+      else { this.checker ??= this.makeChecker(); context.fillStyle = this.checker ?? this.options.checker[0]; }
+      context.fillRect(...docRect);
+    }
     context.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY);
     context.imageSmoothingEnabled = view.zoom < 2;
     // Blend modes mix with the nodes below them, not with the checkerboard: isolate the root on a transparent group.
@@ -126,7 +135,7 @@ export class CanvasRenderer {
     context.globalAlpha = 1;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.strokeStyle = this.options.border; context.lineWidth = 1;
-    context.strokeRect(Math.round(docRect[0]) + 0.5, Math.round(docRect[1]) + 0.5, Math.round(docRect[2]) - 1, Math.round(docRect[3]) - 1);
+    if (!this.options.page) context.strokeRect(Math.round(docRect[0]) + 0.5, Math.round(docRect[1]) + 0.5, Math.round(docRect[2]) - 1, Math.round(docRect[3]) - 1);
     if (this.overlay) { context.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY); this.overlay(context, view); }
   }
 

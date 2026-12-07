@@ -101,8 +101,9 @@ export class InputController {
     // Middle or right button pans.
     const middle = event.button === 1 || event.button === 2 || (event.phase === 'down' && (event.buttons & 6) !== 0);
     if (event.phase === 'down') {
-      if (this.stroke && this.stroke.id !== event.id) this.interrupt();
       if (event.kind === 'pen' && this.stroke?.kind === 'touch') this.interrupt(false);
+      // A new contact while a stroke is still open (its release was lost) finishes that stroke first.
+      if (this.stroke) this.interrupt();
       if (middle || this.options.panMode) { this.panPointer = { id: event.id, x: event.x, y: event.y }; return; }
       if (event.button !== undefined && event.button > 2) return;
       const pressure = this.normalisedPressure(event);
