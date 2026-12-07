@@ -1,5 +1,6 @@
 import type { Layer, TransformTarget, VisualEditor } from '../editor';
 import { warpImage } from '../transform/homography';
+import { compositeOperation } from './blend';
 import type { ViewTransform } from '../input/view';
 import { TILE, tileX, tileY, unionRect, type Rect, type RGBAImage } from '../raster/surface';
 import { strokeOutline, type VectorStroke } from '../vector/vector';
@@ -26,6 +27,7 @@ export class CanvasRenderer {
   private backings = new Map<string, Backing>();
   private paths = new WeakMap<VectorStroke, { length: number; path: Path2D }>();
   private scratch?: HTMLCanvasElement;
+  private group?: HTMLCanvasElement;
   private sources = new WeakMap<object, HTMLCanvasElement>();
   private warped = new WeakMap<object, { version: number; canvas: HTMLCanvasElement; rect: Rect }>();
   private frame = 0;
@@ -49,6 +51,12 @@ export class CanvasRenderer {
     this.canvas.height = Math.max(1, Math.round(height * devicePixelRatio));
     this.view.resize(width, height);
     this.render();
+  }
+
+  private sized(existing: HTMLCanvasElement | undefined, like: HTMLCanvasElement) {
+    const canvas = existing ?? document.createElement('canvas');
+    if (canvas.width !== like.width || canvas.height !== like.height) { canvas.width = like.width; canvas.height = like.height; }
+    return canvas;
   }
 
   request() { if (!this.frame) this.frame = requestAnimationFrame(() => { this.frame = 0; this.render(); }); }
@@ -108,29 +116,42 @@ export class CanvasRenderer {
     context.fillRect(...docRect);
     context.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY);
     context.imageSmoothingEnabled = view.zoom < 2;
-    const session = editor.transform;
+    const session = editor.transform, layerTransform = [dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY] as const;
+    // Blend modes mix with the layers below, not with the checkerboard: isolate the stack on a transparent group.
+    const isolate = !editor.doc.config.background && editor.layers.some((layer) => layer.entry.visible && !layer.missing && (layer.entry.blend ?? 'normal') !== 'normal');
+    let target = context;
+    if (isolate) {
+      const group = this.group = this.sized(this.group, canvas);
+      target = group.getContext('2d')!;
+      target.setTransform(1, 0, 0, 1, 0, 0); target.globalAlpha = 1; target.globalCompositeOperation = 'source-over';
+      target.clearRect(0, 0, group.width, group.height);
+      target.setTransform(...layerTransform);
+      target.imageSmoothingEnabled = view.zoom < 2;
+    }
     for (const layer of editor.layers) {
       if (!layer.entry.visible || layer.missing) continue;
-      const alpha = layer.entry.opacity;
+      const alpha = layer.entry.opacity, operation = compositeOperation(layer.entry.blend);
       if (layer.raster) {
+        target.globalAlpha = alpha; target.globalCompositeOperation = operation;
         const backing = this.backing(layer);
-        context.globalAlpha = alpha;
-        context.drawImage(backing.canvas, backing.rect.x, backing.rect.y);
-        const target = session?.targets.find((item) => item.layer === layer && item.image);
-        if (target) this.drawTransformed(context, target);
+        target.drawImage(backing.canvas, backing.rect.x, backing.rect.y);
+        const lifted = session?.targets.find((item) => item.layer === layer && item.image);
+        if (lifted) this.drawTransformed(target, lifted);
       } else if (layer.vector) {
-        if (alpha >= 1) this.drawVector(context, layer, 1);
+        if (alpha >= 1 && operation === 'source-over') { target.globalCompositeOperation = operation; this.drawVector(target, layer, 1); }
         else {
-          const scratch = this.scratch ??= document.createElement('canvas');
-          if (scratch.width !== canvas.width || scratch.height !== canvas.height) { scratch.width = canvas.width; scratch.height = canvas.height; }
+          // Strokes of one layer combine normally; the finished layer is then blended as a whole.
+          const scratch = this.scratch = this.sized(this.scratch, canvas);
           const sc = scratch.getContext('2d')!;
           sc.setTransform(1, 0, 0, 1, 0, 0); sc.clearRect(0, 0, scratch.width, scratch.height);
-          sc.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY);
+          sc.setTransform(...layerTransform);
           this.drawVector(sc, layer, 1);
-          context.save(); context.setTransform(1, 0, 0, 1, 0, 0); context.globalAlpha = alpha; context.drawImage(scratch, 0, 0); context.restore();
+          target.save(); target.setTransform(1, 0, 0, 1, 0, 0); target.globalAlpha = alpha; target.globalCompositeOperation = operation; target.drawImage(scratch, 0, 0); target.restore();
         }
       }
     }
+    target.globalCompositeOperation = 'source-over';
+    if (isolate) { context.globalAlpha = 1; context.setTransform(1, 0, 0, 1, 0, 0); context.drawImage(this.group!, 0, 0); }
     context.globalAlpha = 1;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.strokeStyle = this.options.border; context.lineWidth = 1;

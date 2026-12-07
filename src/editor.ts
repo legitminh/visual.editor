@@ -3,6 +3,7 @@ import { DEFAULT_BRUSH, DEFAULT_ERASER } from './brush/presets';
 import { decodeImage, encodePng } from './codec/png';
 import { defaultDocument, parseDocument, serializeDocument, type EditorState, type LayerEntry, type LayerKind, type VisualDocument } from './document/model';
 import { compound, History, type HistoryCommand } from './history';
+import { blendPixels, type BlendMode } from './render/blend';
 import { parseColor, polygonMask, RasterStroke, type ClipMask } from './raster/paint';
 import { clearMasked, extractMasked, stampImage } from './raster/selection';
 import { TiledSurface, TileRecorder, unionRect, type Rect, type RGBAImage } from './raster/surface';
@@ -98,14 +99,14 @@ export class VisualEditor {
   }
 
   /** Wrap flat images (PNG/JPEG/HEIC/ORA layers) as an in-memory document; layer files are never written. */
-  static fromImages(base: string, width: number, height: number, images: { name: string; visible: boolean; opacity: number; image: RGBAImage; x?: number; y?: number }[]) {
+  static fromImages(base: string, width: number, height: number, images: { name: string; visible: boolean; opacity: number; blend?: BlendMode; image: RGBAImage; x?: number; y?: number }[]) {
     const editor = new VisualEditor(defaultDocument(width, height), base);
     editor.persistState = false;
     for (const item of images) {
       const raster = new TiledSurface();
       raster.write(item.x ?? 0, item.y ?? 0, item.image);
       raster.prune();
-      editor.layers.push({ id: layerId(), entry: { kind: 'raster', file: `${slug(item.name)}.png`, x: 0, y: 0, name: item.name, visible: item.visible, opacity: item.opacity, locked: false }, raster, missing: false, savedVersion: raster.version });
+      editor.layers.push({ id: layerId(), entry: { kind: 'raster', file: `${slug(item.name)}.png`, x: 0, y: 0, name: item.name, visible: item.visible, opacity: item.opacity, ...(item.blend && item.blend !== 'normal' ? { blend: item.blend } : {}), locked: false }, raster, missing: false, savedVersion: raster.version });
     }
     if (!editor.layers.length) editor.addLayerInternal('raster', 'Layer 1');
     editor.activeLayerId = editor.layers.at(-1)!.id;
@@ -478,10 +479,14 @@ export class VisualEditor {
     this.changeLayers('reorder layer', () => { [this.layers[index], this.layers[target]] = [this.layers[target], this.layers[index]]; });
     return true;
   }
-  updateLayer(id: string, patch: Partial<Pick<LayerEntry, 'name' | 'visible' | 'opacity' | 'locked'>>) {
+  updateLayer(id: string, patch: Partial<Pick<LayerEntry, 'name' | 'visible' | 'opacity' | 'blend' | 'locked'>>) {
     const layer = this.layer(id);
     if (!layer || this.busy) return false;
-    this.changeLayers('layer properties', () => { layer.entry = { ...layer.entry, ...patch }; });
+    this.changeLayers('layer properties', () => {
+      const entry = { ...layer.entry, ...patch };
+      if (entry.blend === 'normal') delete entry.blend;
+      layer.entry = entry;
+    });
     return true;
   }
   setActiveLayer(id: string) { if (this.layer(id) && !this.busy) { this.deselect(); this.activeLayerId = id; this.emit('layers', 'state'); } }
@@ -545,14 +550,7 @@ export class VisualEditor {
     if (background) { const [r, g, b] = parseColor(background); for (let i = 0; i < out.length; i += 4) { out[i] = r; out[i + 1] = g; out[i + 2] = b; out[i + 3] = 255; } }
     for (const layer of this.layers) {
       if (!layer.entry.visible || layer.missing || layer.entry.opacity <= 0) continue;
-      const src = this.layerPixels(layer, rect).data, opacity = layer.entry.opacity;
-      for (let i = 0; i < out.length; i += 4) {
-        const sa = src[i + 3] / 255 * opacity;
-        if (!sa) continue;
-        const da = out[i + 3] / 255, outA = sa + da * (1 - sa), keep = da * (1 - sa);
-        out[i] = (src[i] * sa + out[i] * keep) / outA; out[i + 1] = (src[i + 1] * sa + out[i + 1] * keep) / outA; out[i + 2] = (src[i + 2] * sa + out[i + 2] * keep) / outA;
-        out[i + 3] = Math.round(outA * 255);
-      }
+      blendPixels(out, this.layerPixels(layer, rect).data, layer.entry.blend, layer.entry.opacity);
     }
     return { width: rect.width, height: rect.height, data: out };
   }

@@ -13,4 +13,5 @@ export * from './input/view';
 export * from './input/controller';
 export * from './transform/homography';
 export * from './editor';
+export * from './render/blend';
 export * from './render/canvas2d';

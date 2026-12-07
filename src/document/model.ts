@@ -1,3 +1,4 @@
+import { isBlendMode, type BlendMode } from '../render/blend';
 import { formatCommand, keyed, parseBoolean, parseCommands, parseNumber, positional, type Arg, type Command } from './syntax';
 
 export type LayerKind = 'raster' | 'vector';
@@ -12,6 +13,8 @@ export interface LayerEntry {
   name?: string;
   visible: boolean;
   opacity: number;
+  /** How the layer mixes with the layers below; omitted means normal. */
+  blend?: BlendMode;
   locked: boolean;
 }
 
@@ -76,6 +79,7 @@ function layerEntry(kind: LayerKind, args: Arg[]): LayerEntry | undefined {
     name: options.name || undefined,
     visible: parseBoolean(options.visible, !flags.some((flag) => /^hidden$/i.test(flag))),
     opacity: parseNumber(options.opacity, 1, 0, 1),
+    ...(isBlendMode(options.blend) && options.blend !== 'normal' ? { blend: options.blend } : {}),
     locked: parseBoolean(options.locked, flags.some((flag) => /^locked$/i.test(flag)))
   };
 }
@@ -155,6 +159,7 @@ export function serializeDocument(document: VisualDocument, options: { compact?:
     const args: (string | number | [string, string | number | boolean])[] = [entry.file, entry.x, entry.y];
     if (entry.name) args.push(['name', entry.name]);
     if (entry.opacity !== 1) args.push(['opacity', round(entry.opacity)]);
+    if (entry.blend && entry.blend !== 'normal') args.push(['blend', entry.blend]);
     if (!entry.visible) args.push('hidden');
     if (entry.locked) args.push('locked');
     return args;

@@ -88,7 +88,7 @@ Strokes store their samples and brush parameters. The outline is drawn as consis
 
 ## Renderer (`src/render`)
 
-`CanvasRenderer` keeps a backing canvas per raster layer and uploads only the tiles that changed (`putImageData`). On each animation frame it composites the visible layers into a canvas the size of the viewport under one transform. Zooming and panning never touch layer pixels. Vector layers are drawn from cached `Path2D`s, and translucent vector layers are composited through a scratch canvas.
+`CanvasRenderer` keeps a backing canvas per raster layer and uploads only the tiles that changed (`putImageData`). On each animation frame it composites the visible layers into a canvas the size of the viewport under one transform. Zooming and panning never touch layer pixels. Vector layers are drawn from cached `Path2D`s, and translucent or blended vector layers are composited through a scratch canvas. Layer blend modes (`blend=multiply` in the main file) use Canvas 2D composite operations; over a transparent background the stack is drawn on an isolated group canvas first, so layers blend with each other and not with the checkerboard. `flatten` applies the same W3C blend formulas on the CPU.
 
 ## Work plan
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   parseDocument, serializeDocument, TiledSurface, RasterStroke, defaultBrush, TILE, encodePng, decodePng, VisualEditor,
   importBrush, serializeBrush, parseBrush, kritaBasicFiles, InputController, fromPointerEvents, type RawPointer, History, polygonMask,
-  parseVector, serializeVector, VectorLayerData, readPngText
+  parseVector, serializeVector, VectorLayerData, readPngText, type BlendMode
 } from '../src/index';
 
 const alphaAt = (surface: TiledSurface, x: number, y: number) => surface.read({ x, y, width: 1, height: 1 }).data[3];
@@ -260,4 +260,28 @@ test('recent colors record only colors that were drawn with', () => {
   assert.deepEqual(editor.state.recentColors, ['#333333']);
   editor.beginStroke(10, 80, 1, 'brush'); editor.strokeTo(60, 80, 1); editor.endStroke();
   assert.deepEqual(editor.state.recentColors, ['#444444', '#333333']);
+});
+
+test('layer blend modes persist and flatten like Canvas 2D', async () => {
+  const doc = parseDocument('\\image_editor_raster[a.png, 0, 0, blend=multiply]\n\\image_editor_raster[b.png, 0, 0, blend=bogus]\n');
+  assert.equal(doc.layers[0].blend, 'multiply'); assert.equal(doc.layers[1].blend, undefined);
+  const pixel = (r: number, g: number, b: number, a = 255) => ({ width: 1, height: 1, data: new Uint8ClampedArray([r, g, b, a]) });
+  const editor = VisualEditor.fromImages('blend', 1, 1, [{ name: 'base', visible: true, opacity: 1, image: pixel(200, 100, 50) }, { name: 'top', visible: true, opacity: 1, image: pixel(128, 255, 0) }]);
+  const top = editor.layers[1];
+  const flat = (blend: BlendMode) => { editor.updateLayer(top.id, { blend }); return [...editor.flatten().data]; };
+  assert.deepEqual(flat('normal'), [128, 255, 0, 255]);
+  assert.deepEqual(flat('multiply'), [100, 100, 0, 255]);
+  assert.deepEqual(flat('screen'), [228, 255, 50, 255]);
+  assert.deepEqual(flat('add'), [255, 255, 50, 255]);
+  assert.deepEqual(flat('darken'), [128, 100, 0, 255]);
+  assert.deepEqual(flat('lighten'), [200, 255, 50, 255]);
+  assert.deepEqual(flat('difference'), [72, 155, 50, 255]);
+  assert.deepEqual(flat('overlay'), [200, 200, 0, 255]);
+  assert.match(editor.serialize(), /blend=overlay/);
+  editor.updateLayer(top.id, { blend: 'normal' });
+  assert.equal(top.entry.blend, undefined);
+  editor.undo(); assert.equal(top.entry.blend, 'overlay');
+  // Over a transparent backdrop every mode shows the layer itself.
+  const lone = VisualEditor.fromImages('lone', 1, 1, [{ name: 'top', visible: true, opacity: 1, blend: 'multiply', image: pixel(10, 20, 30) }]);
+  assert.deepEqual([...lone.flatten().data], [10, 20, 30, 255]);
 });
