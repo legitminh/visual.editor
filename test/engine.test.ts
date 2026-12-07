@@ -484,3 +484,19 @@ test('export: one folder alone, or the tree as a layer stack with effects applie
   assert.equal(baked.children, undefined, 'a folder with effects exports as one layer');
   assert.equal(baked.image!.width, 6);
 });
+
+test('an image tree becomes a new visual document, and exportFiles gives every file', async () => {
+  const editor = VisualEditor.fromImages('art', 10, 10, [
+    { name: 'paper', visible: true, opacity: 1, image: solid(10, 10, [255, 255, 255, 255]) },
+    { name: 'group', visible: false, opacity: 0.5, blend: 'screen', children: [{ name: 'ink', visible: true, opacity: 1, x: 2, y: 3, image: solid(2, 2, [0, 0, 0, 255]) }] }
+  ], { document: true, existing: ['art.paper.png'] });
+  assert.ok(editor.dirty, 'a new document needs its first save');
+  const saved = await editor.save();
+  assert.deepEqual(saved.files.map((file) => file.name).sort(), ['art.ink.png', 'art.paper-2.png']);
+  assert.match(saved.main, /\\image_editor_raster\[art\.paper-2\.png, 0, 0, name=paper\]\n\\image_editor_folder\[name=group, opacity=0\.5, blend=screen, hidden, \[\n  \\image_editor_raster\[art\.ink\.png, 2, 3, name=ink\]\n\]\]/);
+  editor.markSaved(saved);
+  const exported = await editor.exportFiles();
+  assert.equal(exported.main, saved.main);
+  assert.equal(exported.files.length, 2);
+  assert.ok(!editor.dirty, 'exporting does not change the document');
+});

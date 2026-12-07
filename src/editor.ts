@@ -33,6 +33,8 @@ export interface Folder {
 }
 export type LayerNode = Layer | Folder;
 export const isFolder = (node: LayerNode): node is Folder => node.entry.kind === 'folder';
+/** An image layer (`image` at `x, y`) or a folder (`children`, bottom to top) to build an editor from. */
+export interface ImportNode { name: string; visible: boolean; opacity: number; blend?: BlendMode; x?: number; y?: number; image?: RGBAImage; children?: ImportNode[] }
 /** A layer (`image` at `x, y`) or folder (`children`, bottom to top) prepared for a layered export. */
 export interface ExportNode { name: string; visible: boolean; opacity: number; blend: BlendMode; x?: number; y?: number; image?: RGBAImage; children?: ExportNode[] }
 /** An effect result in document space. */
@@ -130,19 +132,27 @@ export class VisualEditor {
     return editor;
   }
 
-  /** Wrap flat images (PNG/JPEG/HEIC/ORA layers) as an in-memory document; layer files are never written. */
-  static fromImages(base: string, width: number, height: number, images: { name: string; visible: boolean; opacity: number; blend?: BlendMode; image: RGBAImage; x?: number; y?: number }[]) {
-    const editor = new VisualEditor(defaultDocument(width, height), base);
-    editor.persistState = false;
-    for (const item of images) {
+  /**
+   * Wrap images as an in-memory document: layers bottom to top, folders with `children` (ORA groups).
+   * Plain images never write layer files. With `document`, the result is a new visual document instead:
+   * layer files are named after `base` and the first `save()` writes them all.
+   */
+  static fromImages(base: string, width: number, height: number, images: ImportNode[], options: { document?: boolean; existing?: Iterable<string> } = {}) {
+    const editor = new VisualEditor(defaultDocument(width, height), base, options.existing);
+    editor.persistState = !!options.document;
+    const build = (items: ImportNode[]): LayerNode[] => items.map((item): LayerNode => {
+      const props = { name: cleanName(item.name), visible: item.visible, opacity: item.opacity, ...(item.blend && item.blend !== 'normal' ? { blend: item.blend } : {}), locked: false };
+      if (item.children) return { id: layerId(), entry: { kind: 'folder', ...props }, children: build(item.children) };
       const raster = new TiledSurface();
-      raster.write(item.x ?? 0, item.y ?? 0, item.image);
+      if (item.image) raster.write(item.x ?? 0, item.y ?? 0, item.image);
       raster.prune();
-      editor.root.push({ id: layerId(), entry: { kind: 'raster', file: `${slug(item.name)}.png`, x: 0, y: 0, name: cleanName(item.name), visible: item.visible, opacity: item.opacity, ...(item.blend && item.blend !== 'normal' ? { blend: item.blend } : {}), locked: false }, raster, missing: false, savedVersion: raster.version });
-    }
+      const file = options.document ? editor.layerFileName('raster', item.name || 'layer') : `${slug(item.name)}.png`;
+      return { id: layerId(), entry: { kind: 'raster', file, x: 0, y: 0, ...props }, raster, missing: false, savedVersion: options.document ? -1 : raster.version };
+    });
+    editor.root = build(images);
     if (!editor.layers.length) editor.addLayerInternal('raster', 'Layer 1');
     editor.activeLayerId = editor.layers.at(-1)!.id;
-    editor.savedSignature = editor.signature();
+    editor.savedSignature = options.document ? '' : editor.signature();
     return editor;
   }
 
@@ -516,7 +526,7 @@ export class VisualEditor {
 
   // ---------------------------------------------------------------- layers
   /** A filename for a new layer asset, unique among known files. */
-  private layerFileName(kind: LayerKind, name: string) {
+  private layerFileName(kind: LayerKind, name: string): string {
     const extension = kind === 'raster' ? '.png' : '.svg';
     for (let i = 0; ; i++) {
       const file = `${this.base}.${slug(name)}${i ? `-${i + 1}` : ''}${extension}`;
@@ -727,6 +737,27 @@ export class VisualEditor {
       }
     }
     return { main: this.serialize(), files, versions };
+  }
+  /**
+   * Every file of the document, for copying it elsewhere (a zip of its page folder): the main text
+   * plus each layer file, raster layers cropped to their content. Nothing is marked saved.
+   */
+  async exportFiles(): Promise<SaveResult> {
+    const files: SavedFile[] = [], offsets = new Map<Layer, { x: number; y: number }>();
+    for (const layer of this.layers) {
+      if (layer.missing) continue;
+      if (layer.raster) {
+        const bounds = layer.raster.bounds() ?? { x: 0, y: 0, width: 1, height: 1 };
+        offsets.set(layer, { x: bounds.x, y: bounds.y });
+        files.push({ name: layer.entry.file, kind: 'raster', data: await encodePng(layer.raster.read(bounds)) });
+      } else if (layer.vector) {
+        offsets.set(layer, { x: 0, y: 0 });
+        files.push({ name: layer.entry.file, kind: 'vector', data: serializeVector(layer.vector, this.width, this.height) });
+      }
+    }
+    const toDoc = (nodes: LayerNode[]): DocNode[] => nodes.map((node) => isFolder(node) ? { ...node.entry, children: toDoc(node.children) } : { ...node.entry, ...offsets.get(node) });
+    const main = serializeDocument({ ...this.doc, layers: toDoc(this.root), state: { ...this.doc.state, layer: Math.max(0, this.nodes.findIndex((node) => node.id === this.activeLayerId)) } });
+    return { main, files };
   }
   markSaved(result: { main: string; versions: Map<string, number> }) {
     for (const layer of this.layers) { const version = result.versions.get(layer.id); if (version !== undefined) layer.savedVersion = version; }
