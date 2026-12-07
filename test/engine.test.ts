@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   parseDocument, serializeDocument, TiledSurface, RasterStroke, defaultBrush, TILE, encodePng, decodePng, VisualEditor,
   importBrush, serializeBrush, parseBrush, kritaBasicFiles, InputController, fromPointerEvents, type RawPointer, History, polygonMask,
-  parseVector, serializeVector, VectorLayerData, readPngText, isFolder, type BlendMode, type LayerEntry, type DocFolder, type Folder
+  parseVector, serializeVector, VectorLayerData, readPngText, isFolder, ROOT_ID, type BlendMode, type LayerEntry, type DocFolder, type Folder
 } from '../src/index';
 
 const alphaAt = (surface: TiledSurface, x: number, y: number) => surface.read({ x, y, width: 1, height: 1 }).data[3];
@@ -415,4 +415,72 @@ test('live effects are drawn from the main file, on layers and folders, and reop
   assert.deepEqual((reopened.root[0] as Folder).children[0].entry.effects, layer.entry.effects);
   editor.updateLayer(layer.id, { effects: [] });
   assert.equal(layer.entry.effects, undefined);
+});
+
+test('the root folder is selectable but fixed; folders transform their layers; names are trimmed; folding is saved', () => {
+  const editor = VisualEditor.fromImages('root', 100, 100, [
+    { name: '  a  ', visible: true, opacity: 1, x: 10, y: 10, image: solid(10, 10, [255, 0, 0, 255]) },
+    { name: 'b', visible: true, opacity: 1, x: 10, y: 50, image: solid(10, 10, [0, 0, 255, 255]) },
+    { name: 'outside', visible: true, opacity: 1, x: 80, y: 80, image: solid(10, 10, [0, 255, 0, 255]) }
+  ]);
+  editor.persistState = true;
+  const [a, b, outside] = editor.layers;
+  assert.equal(a.entry.name, 'a');
+  assert.deepEqual(editor.outline().map(({ node, depth }) => [node.entry.name, depth]), [['root', 0], ['outside', 1], ['b', 1], ['a', 1]]);
+  editor.setActiveLayer(ROOT_ID);
+  assert.equal(editor.activeNode!.id, ROOT_ID); assert.equal(editor.activeLayer, undefined);
+  assert.equal(editor.beginStroke(5, 5, 1, 'brush'), false, 'folders have no brush');
+  for (const refused of [editor.removeLayer(ROOT_ID), editor.moveLayer(ROOT_ID, -1), editor.enfolder(ROOT_ID), editor.relocate(ROOT_ID, a.id), editor.updateLayer(ROOT_ID, { opacity: 0.5 })]) assert.ok(!refused);
+  const added = editor.addFolder()!;
+  assert.equal(editor.root.at(-1), added, 'adding with the root active puts it on top');
+  editor.relocate(a.id, added.id); editor.relocate(b.id, added.id);
+  editor.updateLayer(added.id, { name: '   ' });
+  assert.equal(added.entry.name, undefined, 'a blank name means unnamed');
+  editor.updateLayer(added.id, { name: '  sky ' });
+  assert.equal(added.entry.name, 'sky');
+
+  // Transforming a folder moves every layer inside it, and nothing else.
+  editor.setActiveLayer(added.id);
+  assert.ok(editor.beginTransformSession());
+  assert.deepEqual(editor.transform!.targets.map((target) => target.layer.id).sort(), [a.id, b.id].sort());
+  editor.setTransformQuad([[20, 10], [30, 10], [30, 60], [20, 60]].map(([x, y]) => [x + 10, y]) as never);
+  editor.commitTransformSession();
+  assert.equal(a.raster!.read({ x: 35, y: 15, width: 1, height: 1 }).data[3], 255);
+  assert.equal(b.raster!.read({ x: 35, y: 55, width: 1, height: 1 }).data[3], 255);
+  assert.equal(outside.raster!.read({ x: 85, y: 85, width: 1, height: 1 }).data[3], 255);
+  editor.undo();
+  // A folder's lasso selects a region across its layers.
+  assert.ok(editor.lasso([[0, 0], [50, 0], [50, 30], [0, 30]]));
+  assert.ok(editor.clearSelection());
+  assert.equal(a.raster!.read({ x: 15, y: 15, width: 1, height: 1 }).data[3], 0);
+  assert.equal(b.raster!.read({ x: 15, y: 55, width: 1, height: 1 }).data[3], 255);
+  editor.undo();
+
+  const steps = editor.history.size;
+  assert.ok(editor.setFolded(added.id, true));
+  assert.equal(editor.history.size, steps, 'folding is not an undo step');
+  assert.deepEqual(editor.outline().map(({ node }) => node.entry.name), ['root', 'sky', 'outside']);
+  assert.equal(editor.outline(true).length, 5);
+  assert.match(editor.serialize(), /\\image_editor_folder\[name=sky, folded, \[/);
+  assert.equal(parseDocument(editor.serialize()).layers.some((node) => node.kind === 'folder' && node.folded), true);
+});
+
+test('export: one folder alone, or the tree as a layer stack with effects applied', () => {
+  const editor = VisualEditor.fromImages('out', 20, 20, [
+    { name: 'base', visible: true, opacity: 1, image: solid(20, 20, [255, 255, 255, 255]) },
+    { name: 'dot', visible: true, opacity: 0.5, x: 5, y: 5, image: solid(2, 2, [255, 0, 0, 255]) }
+  ]);
+  const [, dot] = editor.layers;
+  const folder = editor.enfolder(dot.id)!;
+  editor.updateLayer(folder.id, { blend: 'multiply' });
+  const alone = editor.flattenNode(folder);
+  assert.equal(alone.data[(5 * 20 + 5) * 4 + 3], 128, 'the folder alone keeps its layer opacity');
+  assert.equal(alone.data[3], 0, 'and leaves out the layers outside it');
+  const stack = editor.exportStack();
+  assert.deepEqual(stack.map((node) => [node.name, !!node.children, node.blend]), [['base', false, 'normal'], ['folder 1', true, 'multiply']]);
+  assert.deepEqual([stack[1].children![0].x, stack[1].children![0].image!.width, stack[1].children![0].opacity], [5, 2, 0.5]);
+  editor.updateLayer(folder.id, { effects: [{ kind: 'stroke', width: 1, color: '#000000', opacity: 1 }] });
+  const baked = editor.exportStack()[1];
+  assert.equal(baked.children, undefined, 'a folder with effects exports as one layer');
+  assert.equal(baked.image!.width, 6);
 });

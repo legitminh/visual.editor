@@ -24,7 +24,11 @@ export interface LayerEntry extends NodeProps {
   y: number;
 }
 /** A folder draws as one layer: the composite of its children (blend modes inside it stay inside it). */
-export interface FolderEntry extends NodeProps { kind: 'folder' }
+export interface FolderEntry extends NodeProps {
+  kind: 'folder';
+  /** Children are collapsed in layer pickers (written as the `folded` flag). */
+  folded?: boolean;
+}
 export interface DocFolder extends FolderEntry { children: DocNode[] }
 export type DocNode = LayerEntry | DocFolder;
 export const isFolderEntry = (node: { kind: string }): node is FolderEntry => node.kind === 'folder';
@@ -99,7 +103,7 @@ function nodeParts(args: Arg[]) {
 }
 function nodeProps(plain: string[], options: Record<string, string>, effects: LayerEffect[]): NodeProps {
   return {
-    name: options.name || undefined,
+    name: options.name?.trim() || undefined,
     visible: parseBoolean(options.visible, !plain.some((flag) => /^hidden$/i.test(flag))),
     opacity: parseNumber(options.opacity, 1, 0, 1),
     ...(isBlendMode(options.blend) && options.blend !== 'normal' ? { blend: options.blend } : {}),
@@ -120,9 +124,9 @@ function layerEntry(kind: LayerKind, args: Arg[]): LayerEntry | undefined {
 function folderEntry(args: Arg[]): DocFolder {
   const { plain, effects, children, options } = nodeParts(args);
   // `\image_editor_folder[sky, ...]`: a leading plain value that is not a flag is the folder's name.
-  const named = plain[0] !== undefined && !/^(hidden|locked)$/i.test(plain[0]) ? plain[0] : undefined;
-  const props = nodeProps(plain, options, effects);
-  return { kind: 'folder', ...props, name: props.name ?? named, children: children === undefined ? [] : parseNodes(children) };
+  const named = plain[0] !== undefined && !/^(hidden|locked|folded)$/i.test(plain[0]) ? plain[0].trim() || undefined : undefined;
+  const props = nodeProps(plain, options, effects), folded = parseBoolean(options.folded, plain.some((flag) => /^folded$/i.test(flag)));
+  return { kind: 'folder', ...props, name: props.name ?? named, ...(folded ? { folded } : {}), children: children === undefined ? [] : parseNodes(children) };
 }
 
 const colorValue = (value: string | undefined, fallback: string) => value && colorPattern.test(value) ? value.toLowerCase() : fallback;
@@ -254,6 +258,7 @@ function formatNode(node: DocNode, compact: boolean, indent: string): string {
   if (node.blend && node.blend !== 'normal') props.push(`blend=${node.blend}`);
   if (!node.visible) props.push('hidden');
   if (node.locked) props.push('locked');
+  if (node.kind === 'folder' && node.folded) props.push('folded');
   for (const effect of node.effects ?? []) props.push(formatEffect(effect, compact));
   if (node.kind !== 'folder') return `\\${compact ? (node.kind === 'raster' ? 'r' : 'v') : `image_editor_${node.kind}`}[${props.join(', ')}]`;
   const inner = indent + '  ';

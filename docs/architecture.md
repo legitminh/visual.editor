@@ -38,6 +38,9 @@ A visual document is a **page folder**. The main file `name.visual` is plain tex
 
 * Lines lower in the file are drawn on top, inside every folder too.
 * Layers form a tree. `\image_editor_folder[…]` ends with a bracketed list of its children (layers or folders, one per line). A folder draws as one layer: its children are composited on their own, so their blend modes only mix with what is below them inside the folder, and the result is blended into the folder's parent.
+* The root folder (`ROOT_ID`) is the whole document. It can be selected, so adding goes to the top and a transform moves every layer, but it is never moved, edited or deleted. Selecting any folder lassoes and transforms the layers inside it; folders have no brush.
+* A folder's `folded` flag collapses it in layer pickers. Names never keep leading or trailing spaces.
+* `flattenNode` exports one folder on its own; `exportStack` gives the tree for layered formats such as OpenRaster, with live effects applied to the pixels.
 * Layer arguments: `file, top_left_x, top_left_y`; folder arguments start with an optional plain name. Both take optional `name=`, `opacity=`, `blend=`, `hidden`, `locked` and any number of `\image_editor_effect[kind, …]` live effects (`blur` radius; `stroke` width, color, opacity; `shadow` x, y, blur, color, opacity; `color` brightness, contrast, saturation, hue), applied in order when drawn. Everything that affects how the document looks is in this file, so it redraws the same anywhere.
 * `\image_editor[\c[…]\s[…]\b[…]\r[…]\v[…]\f[…]]` is the compact domain operator (`\e[…]` for effects). Both forms parse to the same model, and `serializeDocument(doc, { compact: true })` writes the compact one.
 * Arguments are separated by commas or newlines, so any command can span lines. Use `"quotes"` for values that contain commas or brackets.

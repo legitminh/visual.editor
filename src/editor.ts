@@ -33,6 +33,8 @@ export interface Folder {
 }
 export type LayerNode = Layer | Folder;
 export const isFolder = (node: LayerNode): node is Folder => node.entry.kind === 'folder';
+/** A layer (`image` at `x, y`) or folder (`children`, bottom to top) prepared for a layered export. */
+export interface ExportNode { name: string; visible: boolean; opacity: number; blend: BlendMode; x?: number; y?: number; image?: RGBAImage; children?: ExportNode[] }
 /** An effect result in document space. */
 export interface EffectImage { image: RGBAImage; x: number; y: number }
 type NodePatch = Partial<Pick<LayerEntry, 'name' | 'visible' | 'opacity' | 'blend' | 'locked' | 'effects'>>;
@@ -71,6 +73,10 @@ export type EditorChange = 'layers' | 'content' | 'history' | 'state' | 'selecti
 export type ActiveTool = 'brush' | 'eraser';
 
 const MAX_LAYERS = 200;
+/** Id of the root folder. */
+export const ROOT_ID = 'root';
+/** Names never start or end with spaces; an empty name means unnamed. */
+const cleanName = (name: string | undefined) => name?.trim() || undefined;
 let layerSequence = 0;
 const layerId = () => `L${(++layerSequence).toString(36)}`;
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'layer';
@@ -80,8 +86,11 @@ const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').re
  * Hosts provide file IO and UI; renderers subscribe to changes. No DOM is required.
  */
 export class VisualEditor {
+  /** The root folder: the whole document. It can be selected (to add into or transform everything) but not moved, edited or deleted. */
+  readonly top: Folder = { id: ROOT_ID, entry: { kind: 'folder', name: 'root', visible: true, opacity: 1, locked: false }, children: [] };
   /** Root children of the layer tree, bottom to top. */
-  root: LayerNode[] = [];
+  get root() { return this.top.children; }
+  set root(nodes: LayerNode[]) { this.top.children = nodes; }
   private effectCache = new WeakMap<LayerNode, { key: string; result?: EffectImage }>();
   readonly history: History;
   /** Brush palette: reference (as written in the document) → brush. */
@@ -129,7 +138,7 @@ export class VisualEditor {
       const raster = new TiledSurface();
       raster.write(item.x ?? 0, item.y ?? 0, item.image);
       raster.prune();
-      editor.root.push({ id: layerId(), entry: { kind: 'raster', file: `${slug(item.name)}.png`, x: 0, y: 0, name: item.name, visible: item.visible, opacity: item.opacity, ...(item.blend && item.blend !== 'normal' ? { blend: item.blend } : {}), locked: false }, raster, missing: false, savedVersion: raster.version });
+      editor.root.push({ id: layerId(), entry: { kind: 'raster', file: `${slug(item.name)}.png`, x: 0, y: 0, name: cleanName(item.name), visible: item.visible, opacity: item.opacity, ...(item.blend && item.blend !== 'normal' ? { blend: item.blend } : {}), locked: false }, raster, missing: false, savedVersion: raster.version });
     }
     if (!editor.layers.length) editor.addLayerInternal('raster', 'Layer 1');
     editor.activeLayerId = editor.layers.at(-1)!.id;
@@ -187,14 +196,16 @@ export class VisualEditor {
   get layers(): Layer[] { const out: Layer[] = []; walk(this.root, (node) => { if (!isFolder(node)) out.push(node); }); return out; }
   /** Every layer and folder, depth first from the bottom; a folder comes before its children. */
   get nodes(): LayerNode[] { const out: LayerNode[] = []; walk(this.root, (node) => out.push(node)); return out; }
-  /** The tree as a list from the top, with nesting depth, for layer pickers. */
-  outline(): { node: LayerNode; depth: number }[] {
-    const out: { node: LayerNode; depth: number }[] = [];
-    const visit = (nodes: LayerNode[], depth: number) => { for (const node of [...nodes].reverse()) { out.push({ node, depth }); if (isFolder(node)) visit(node.children, depth + 1); } };
-    visit(this.root, 0);
+  /** The tree as a list from the top, starting with the root folder at depth 0, for layer pickers. Folded folders hide their children unless `all`. */
+  outline(all = false): { node: LayerNode; depth: number }[] {
+    const out: { node: LayerNode; depth: number }[] = [{ node: this.top, depth: 0 }];
+    const visit = (nodes: LayerNode[], depth: number) => { for (const node of [...nodes].reverse()) { out.push({ node, depth }); if (isFolder(node) && (all || !node.entry.folded)) visit(node.children, depth + 1); } };
+    if (all || !this.top.entry.folded) visit(this.root, 1);
     return out;
   }
-  node(id: string) { return this.nodes.find((node) => node.id === id); }
+  node(id: string) { return id === ROOT_ID ? this.top : this.nodes.find((node) => node.id === id); }
+  /** Every layer inside a folder (or the node itself when it is a layer). */
+  layersIn(node: LayerNode): Layer[] { const out: Layer[] = []; walk([node], (item) => { if (!isFolder(item)) out.push(item); }); return out; }
   parentOf(id: string) { let found: Folder | undefined; walk(this.root, (node, parent) => { if (node.id === id) found = parent; }); return found; }
   /** The array holding a node: its parent's children, or the root. */
   private siblingsOf(id: string) { return this.parentOf(id)?.children ?? this.root; }
@@ -330,8 +341,15 @@ export class VisualEditor {
   // ---------------------------------------------------------------- selection
   /** Lasso-select on the active layer (pixels for raster, whole strokes for vector). */
   lasso(path: [number, number][]) {
-    const layer = this.activeLayer;
+    const layer = this.activeLayer, folder = this.activeNode;
     this.selection = undefined;
+    if (!layer && folder && isFolder(folder) && path.length >= 3) {
+      // A folder's lasso is a region: transforming it moves that region of every layer inside.
+      const clip = polygonMask(path, { x: 0, y: 0, width: this.width, height: this.height });
+      if (clip) this.selection = { layerId: folder.id, path, rect: clip.rect };
+      this.emit('selection');
+      return this.selection;
+    }
     if (!layer || layer.missing || path.length < 3) { this.emit('selection'); return undefined; }
     if (layer.raster) {
       const clip = polygonMask(path, { x: 0, y: 0, width: this.width, height: this.height });
@@ -353,9 +371,23 @@ export class VisualEditor {
   deselect() { this.cancelTransform(); this.selection = undefined; this.emit('selection'); }
   /** Delete the selected pixels or strokes. */
   clearSelection() {
-    const selection = this.selection, layer = selection && this.layer(selection.layerId);
-    if (!selection || !layer || this.busy) return false;
+    const selection = this.selection, scope = selection && this.node(selection.layerId), layer = selection && this.layer(selection.layerId);
+    if (!selection || !scope || this.busy) return false;
     this.selection = undefined;
+    if (isFolder(scope)) {
+      const commands: HistoryCommand[] = [];
+      for (const item of this.layersIn(scope)) {
+        if (item.missing || this.isLocked(item.id) || !this.isShown(item.id)) continue;
+        if (item.raster) { const clip = polygonMask(selection.path); const command = clip && clearMasked(item.raster, clip).command('clear selection'); if (command) commands.push(command); }
+        else if (item.vector) {
+          const inside = (stroke: VectorStroke) => { for (let i = 0; i < stroke.points.length; i += 3) if (!pointInPolygon(stroke.points[i], stroke.points[i + 1], selection.path)) return false; return stroke.points.length > 0; };
+          if (item.vector.strokes.some(inside)) commands.push(replaceStrokes(item.vector, item.vector.strokes.filter((stroke) => !inside(stroke)), 'delete strokes'));
+        }
+      }
+      if (!commands.length) { this.emit('selection'); return false; }
+      return this.record(compound('clear selection', commands), 'content', 'selection');
+    }
+    if (!layer) return false;
     if (layer.raster && selection.clip) return this.record(clearMasked(layer.raster, selection.clip).command('clear selection'), 'content', 'selection');
     if (layer.vector && selection.strokeIds) return this.record(replaceStrokes(layer.vector, layer.vector.strokes.filter((stroke) => !selection.strokeIds!.has(stroke.id)), 'delete strokes'), 'content', 'selection');
     return false;
@@ -370,9 +402,10 @@ export class VisualEditor {
   beginTransformSession(allLayers = false) {
     if (this.busy) return false;
     const selection = this.selection;
-    const selectionLayer = selection && this.layer(selection.layerId);
-    const layers = allLayers ? this.layers.filter((layer) => !layer.missing && !this.isLocked(layer.id) && this.isShown(layer.id))
-      : [selectionLayer ?? this.activeLayer].filter((layer): layer is Layer => !!layer && !layer.missing && !this.isLocked(layer.id));
+    // A folder (or the root) transforms every editable layer inside it, as one session.
+    const scope = allLayers ? this.top : (selection && this.node(selection.layerId)) ?? this.activeNode;
+    const layers = !scope ? [] : isFolder(scope) ? this.layersIn(scope).filter((layer) => !layer.missing && !this.isLocked(layer.id) && this.isShown(layer.id))
+      : [scope].filter((layer) => !layer.missing && !this.isLocked(layer.id));
     const targets: TransformTarget[] = [];
     let from: Rect | undefined;
     for (const layer of layers) {
@@ -490,7 +523,20 @@ export class VisualEditor {
       if (!this.names.has(file.toLowerCase())) { this.names.add(file.toLowerCase()); return file; }
     }
   }
-  /** Insert a node just above the active node, in the same folder. */
+  /**
+   * Fold or unfold a folder in layer pickers. Saved with the document (so it reopens the same way)
+   * but not an undo step: it changes how the list looks, not the image.
+   */
+  setFolded(id: string, folded: boolean) {
+    const node = this.node(id);
+    if (!node || !isFolder(node) || !!node.entry.folded === folded) return false;
+    const entry: FolderEntry = { ...node.entry, folded };
+    if (!folded) delete entry.folded;
+    node.entry = entry;
+    this.emit('layers', 'state');
+    return true;
+  }
+  /** Insert a node just above the active node, in the same folder (at the top when the root is active). */
   private insertAboveActive(node: LayerNode) {
     const active = this.node(this.activeLayerId), siblings = active ? this.siblingsOf(active.id) : this.root;
     const index = active ? siblings.indexOf(active) : -1;
@@ -498,6 +544,7 @@ export class VisualEditor {
     this.activeLayerId = node.id;
   }
   private addLayerInternal(kind: LayerKind, name: string) {
+    name = cleanName(name) ?? (kind === 'raster' ? 'layer' : 'ink');
     const layer: Layer = { id: layerId(), missing: false, savedVersion: -1,
       entry: { kind, file: this.layerFileName(kind, name), x: 0, y: 0, name, visible: true, opacity: 1, locked: false },
       raster: kind === 'raster' ? new TiledSurface() : undefined, vector: kind === 'vector' ? new VectorLayerData() : undefined };
@@ -548,7 +595,7 @@ export class VisualEditor {
   /** Delete a layer or a folder with everything in it. At least one layer always remains. */
   removeLayer(id = this.activeLayerId) {
     const node = this.node(id);
-    if (!node || this.busy || this.layers.every((layer) => this.contains(node, layer.id))) return false;
+    if (!node || id === ROOT_ID || this.busy || this.layers.every((layer) => this.contains(node, layer.id))) return false;
     const siblings = this.siblingsOf(id), index = siblings.indexOf(node), parent = this.parentOf(id);
     this.deselect();
     this.changeLayers('delete layer', () => {
@@ -560,7 +607,7 @@ export class VisualEditor {
   /** Move toward the top (+1) or bottom (-1) of its folder. */
   moveLayer(id: string, direction: 1 | -1) {
     const node = this.node(id);
-    if (!node || this.busy) return false;
+    if (!node || id === ROOT_ID || this.busy) return false;
     const siblings = this.siblingsOf(id), index = siblings.indexOf(node), target = index + direction;
     if (target < 0 || target >= siblings.length) return false;
     this.changeLayers('reorder layer', () => { [siblings[index], siblings[target]] = [siblings[target], siblings[index]]; });
@@ -569,7 +616,7 @@ export class VisualEditor {
   /** Put a node in a new folder that takes its place. */
   enfolder(id: string) {
     const node = this.node(id);
-    if (!node || this.busy || this.nodes.length >= MAX_LAYERS) return undefined;
+    if (!node || id === ROOT_ID || this.busy || this.nodes.length >= MAX_LAYERS) return undefined;
     const folder = this.newFolder([node]);
     this.changeLayers('put in folder', () => { const siblings = this.siblingsOf(id); siblings[siblings.indexOf(node)] = folder; });
     return folder;
@@ -592,7 +639,7 @@ export class VisualEditor {
    */
   relocate(id: string, targetId: string | undefined, first: 'target' | 'moved' = 'target') {
     const node = this.node(id), target = targetId === undefined ? undefined : this.node(targetId);
-    if (!node || this.busy || (targetId !== undefined && !target) || (target && this.contains(node, target.id))) return false;
+    if (!node || id === ROOT_ID || this.busy || (targetId !== undefined && !target) || (target && this.contains(node, target.id))) return false;
     if (target && !isFolder(target) && this.nodes.length >= MAX_LAYERS) return false;
     this.changeLayers('relocate layer', () => {
       const from = this.siblingsOf(id);
@@ -609,9 +656,11 @@ export class VisualEditor {
   /** Change a layer's or folder's properties as one undo step. */
   updateLayer(id: string, patch: NodePatch) {
     const node = this.node(id);
-    if (!node || this.busy) return false;
+    if (!node || id === ROOT_ID || this.busy) return false;
     this.changeLayers('layer properties', () => {
       const entry = { ...node.entry, ...patch };
+      if ('name' in patch) entry.name = cleanName(patch.name);
+      if (!entry.name) delete entry.name;
       if (entry.blend === 'normal') delete entry.blend;
       if (!entry.effects?.length) delete entry.effects;
       node.entry = entry as never;
@@ -703,6 +752,28 @@ export class VisualEditor {
     if (background) { const [r, g, b] = parseColor(background); for (let i = 0; i < out.length; i += 4) { out[i] = r; out[i + 1] = g; out[i + 2] = b; out[i + 3] = 255; } }
     this.composeNodes(this.root, rect, out);
     return { width: rect.width, height: rect.height, data: out };
+  }
+  /** One layer or folder on its own (its effects and opacity, not its blend mode), for exporting part of a document. */
+  flattenNode(node: LayerNode, rect: Rect = { x: 0, y: 0, width: this.width, height: this.height }, background?: string): RGBAImage {
+    if (node === this.top) return this.flatten(rect, background);
+    const out = new Uint8ClampedArray(rect.width * rect.height * 4);
+    if (background) { const [r, g, b] = parseColor(background); for (let i = 0; i < out.length; i += 4) { out[i] = r; out[i + 1] = g; out[i + 2] = b; out[i + 3] = 255; } }
+    if (node.entry.visible && (isFolder(node) || !node.missing)) blendPixels(out, this.nodePixels(node, rect), 'normal', node.entry.opacity);
+    return { width: rect.width, height: rect.height, data: out };
+  }
+  /**
+   * The tree as a layer stack for layered formats (OpenRaster). Layers and folders keep their name,
+   * visibility, opacity and blend mode; live effects cannot be stored there, so a layer is exported
+   * with its effects applied, and a folder with effects becomes one layer of its composite.
+   */
+  exportStack(nodes: LayerNode[] = this.root): ExportNode[] {
+    return nodes.flatMap((node): ExportNode[] => {
+      if (!isFolder(node) && node.missing) return [];
+      const props = { name: node.entry.name ?? (isFolder(node) ? 'folder' : 'layer'), visible: node.entry.visible, opacity: node.entry.opacity, blend: node.entry.blend ?? 'normal' as BlendMode };
+      if (isFolder(node) && !this.effectsOf(node).length) return [{ ...props, children: this.exportStack(node.children) }];
+      const rect = this.nodeBounds(node) ?? { x: 0, y: 0, width: 1, height: 1 };
+      return [{ ...props, x: rect.x, y: rect.y, image: { width: rect.width, height: rect.height, data: this.nodePixels(node, rect) } }];
+    });
   }
   /** Blend nodes, bottom to top, onto `out` (covering `rect`). */
   private composeNodes(nodes: LayerNode[], rect: Rect, out: Uint8ClampedArray) {
