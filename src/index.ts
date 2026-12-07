@@ -4,6 +4,7 @@ export * from './history';
 export * from './raster/surface';
 export * from './raster/paint';
 export * from './raster/selection';
+export * from './raster/effects';
 export * from './vector/vector';
 export * from './brush/brush';
 export * from './brush/import';

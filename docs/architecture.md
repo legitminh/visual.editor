@@ -52,6 +52,8 @@ Raster layer files are PNGs cropped to their content. The crop offset is written
 
 Measured on one CPU core in Node: 38 µs per input sample with an 8 px brush and 264 µs with a 200 px soft brush. Both are well within a 120 Hz frame budget.
 
+* **Layer effects** (`raster/effects.ts`): blur, outside stroke, drop shadow and colour correction, computed on the CPU so every webview gives the same pixels. `previewEffect` shows the result in place of a raster layer without changing it; `applyEffect` writes it back as one undo step.
+
 ## Vector engine (`src/vector`)
 
 Strokes store their samples and brush parameters. The outline is drawn as consistently wound circles plus tangent quads filled with the nonzero rule, so translucent strokes don't darken where they overlap themselves. The eraser removes whole strokes. Lasso selects whole strokes, which can then be moved, scaled or deleted.

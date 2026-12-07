@@ -4,6 +4,7 @@ import { decodeImage, encodePng } from './codec/png';
 import { defaultDocument, parseDocument, serializeDocument, type EditorState, type LayerEntry, type LayerKind, type VisualDocument } from './document/model';
 import { compound, History, type HistoryCommand } from './history';
 import { blendPixels, type BlendMode } from './render/blend';
+import { applyLayerEffect, effectMargin, expandRect, type LayerEffect } from './raster/effects';
 import { parseColor, polygonMask, RasterStroke, type ClipMask } from './raster/paint';
 import { clearMasked, extractMasked, stampImage } from './raster/selection';
 import { TiledSurface, TileRecorder, unionRect, type Rect, type RGBAImage } from './raster/surface';
@@ -19,6 +20,8 @@ export interface Layer {
   missing: boolean;
   error?: string;
   savedVersion: number;
+  /** An effect shown in place of a raster layer's pixels until it is applied or cancelled. */
+  preview?: { image: RGBAImage; x: number; y: number };
 }
 
 export interface LayerIO {
@@ -488,6 +491,35 @@ export class VisualEditor {
       layer.entry = entry;
     });
     return true;
+  }
+  // ---------------------------------------------------------------- effects
+  private effectResult(layer: Layer, effect: LayerEffect) {
+    const bounds = layer.raster?.bounds();
+    if (!bounds) return undefined;
+    const rect = expandRect(bounds, effectMargin(effect));
+    return { image: applyLayerEffect(layer.raster!.read(rect), effect), x: rect.x, y: rect.y };
+  }
+  /** Show an effect on a raster layer without changing it; no effect clears the preview. */
+  previewEffect(id: string, effect?: LayerEffect) {
+    const layer = this.layer(id);
+    if (!layer) return false;
+    layer.preview = effect && layer.raster && !layer.missing && !this.busy ? this.effectResult(layer, effect) : undefined;
+    this.emit('content');
+    return !!layer.preview;
+  }
+  /** Apply an effect to a raster layer's pixels as one undo step. */
+  applyEffect(id: string, effect: LayerEffect) {
+    const layer = this.layer(id), raster = layer?.raster;
+    if (!layer || !raster || layer.missing || this.busy) return false;
+    const result = this.effectResult(layer, effect);
+    layer.preview = undefined;
+    if (!result) { this.emit('content'); return false; }
+    const recorder = new TileRecorder(raster);
+    recorder.captureRect({ x: result.x, y: result.y, width: result.image.width, height: result.image.height });
+    raster.write(result.x, result.y, result.image);
+    const applied = this.record(recorder.command(`${effect.kind} effect`), 'content');
+    if (!applied) this.emit('content');
+    return applied;
   }
   setActiveLayer(id: string) { if (this.layer(id) && !this.busy) { this.deselect(); this.activeLayerId = id; this.emit('layers', 'state'); } }
 

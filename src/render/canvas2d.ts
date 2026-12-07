@@ -133,10 +133,14 @@ export class CanvasRenderer {
       const alpha = layer.entry.opacity, operation = compositeOperation(layer.entry.blend);
       if (layer.raster) {
         target.globalAlpha = alpha; target.globalCompositeOperation = operation;
-        const backing = this.backing(layer);
-        target.drawImage(backing.canvas, backing.rect.x, backing.rect.y);
-        const lifted = session?.targets.find((item) => item.layer === layer && item.image);
-        if (lifted) this.drawTransformed(target, lifted);
+        const preview = layer.preview;
+        if (preview) target.drawImage(this.canvasFor(preview.image), preview.x, preview.y);
+        else {
+          const backing = this.backing(layer);
+          target.drawImage(backing.canvas, backing.rect.x, backing.rect.y);
+          const lifted = session?.targets.find((item) => item.layer === layer && item.image);
+          if (lifted) this.drawTransformed(target, lifted);
+        }
       } else if (layer.vector) {
         if (alpha >= 1 && operation === 'source-over') { target.globalCompositeOperation = operation; this.drawVector(target, layer, 1); }
         else {

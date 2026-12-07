@@ -285,3 +285,32 @@ test('layer blend modes persist and flatten like Canvas 2D', async () => {
   const lone = VisualEditor.fromImages('lone', 1, 1, [{ name: 'top', visible: true, opacity: 1, blend: 'multiply', image: pixel(10, 20, 30) }]);
   assert.deepEqual([...lone.flatten().data], [10, 20, 30, 255]);
 });
+
+test('layer effects preview without changing pixels, then apply as one undo step', () => {
+  const editor = VisualEditor.fromImages('fx', 100, 100, [{ name: 'square', visible: true, opacity: 1, x: 40, y: 40, image: { width: 20, height: 20, data: new Uint8ClampedArray(20 * 20 * 4).map((_, i) => i % 4 === 0 || i % 4 === 3 ? 255 : 0) } }]);
+  const layer = editor.layers[0], surface = layer.raster!, at = (x: number, y: number) => [...surface.read({ x, y, width: 1, height: 1 }).data];
+  assert.ok(editor.previewEffect(layer.id, { kind: 'blur', radius: 9 }));
+  assert.ok(layer.preview && layer.preview.x < 40);
+  assert.equal(at(38, 50)[3], 0, 'preview leaves the layer unchanged');
+  editor.previewEffect(layer.id); assert.equal(layer.preview, undefined);
+
+  assert.ok(editor.applyEffect(layer.id, { kind: 'blur', radius: 9 }));
+  assert.ok(at(38, 50)[3] > 0 && at(38, 50)[3] < 255, 'blur spreads past the edge');
+  assert.deepEqual(at(50, 50).slice(0, 3), [255, 0, 0], 'blur keeps colour (premultiplied)');
+  editor.undo(); assert.equal(at(38, 50)[3], 0); assert.equal(at(50, 50)[3], 255);
+
+  editor.applyEffect(layer.id, { kind: 'stroke', width: 3, color: '#0000ff', opacity: 1 });
+  assert.deepEqual(at(38, 50), [0, 0, 255, 255]); assert.equal(at(35, 50)[3], 0); assert.deepEqual(at(50, 50), [255, 0, 0, 255]);
+  editor.undo();
+
+  editor.applyEffect(layer.id, { kind: 'shadow', x: 10, y: 10, blur: 0, color: '#000000', opacity: 0.5 });
+  assert.deepEqual(at(65, 65), [0, 0, 0, 128]); assert.deepEqual(at(50, 50), [255, 0, 0, 255]); assert.equal(at(35, 35)[3], 0);
+  editor.undo();
+
+  editor.applyEffect(layer.id, { kind: 'color', brightness: 0, contrast: 0, saturation: -100, hue: 0 });
+  const grey = at(50, 50); assert.equal(grey[0], grey[1]); assert.equal(grey[1], grey[2]);
+  editor.undo();
+  editor.applyEffect(layer.id, { kind: 'color', brightness: 0, contrast: 0, saturation: 0, hue: 120 });
+  { const [r, g, b] = at(50, 50); assert.ok(g > 80 && r < 20 && b < 20, 'hue +120° turns red green'); }
+  editor.undo(); assert.deepEqual(at(50, 50), [255, 0, 0, 255]);
+});
