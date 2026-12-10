@@ -177,7 +177,8 @@ function applyConfig(document: VisualDocument, options: Record<string, string>) 
   config.history = Math.round(parseNumber(options.history, config.history, 0, 10000));
   config.historyMb = parseNumber(options.history_mb, config.historyMb, 1, 16384);
   if (options.background && colorPattern.test(options.background)) config.background = options.background.toLowerCase();
-  if (options.palette !== undefined) config.palette = colors(options.palette);
+  // Palette slots may hold the host's ink (`currentColor`), which follows the theme.
+  if (options.palette !== undefined) config.palette = (options.palette ?? '').split(/[\s|;]+/).map((color) => inkColor(color)).filter((color): color is string => !!color);
   applyState(document, options);
 }
 
