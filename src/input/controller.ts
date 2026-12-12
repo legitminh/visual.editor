@@ -36,7 +36,7 @@ export interface InputHandlers {
 export interface InputOptions {
   /** Only pens draw; one finger pans instead. */
   stylusOnly: boolean;
-  /** Force panning (pan tool, held space bar). */
+  /** Force mouse/touch panning (pan tool, held space bar). Physical pens always draw. */
   panMode: boolean;
   /** 0..1 exponential smoothing for stroke positions. */
   smoothing: number;
@@ -104,7 +104,7 @@ export class InputController {
       if (event.kind === 'pen' && this.stroke?.kind === 'touch') this.interrupt(false);
       // A new contact while a stroke is still open (its release was lost) finishes that stroke first.
       if (this.stroke) this.interrupt();
-      if (middle || this.options.panMode) { this.panPointer = { id: event.id, x: event.x, y: event.y }; return; }
+      if (middle || (this.options.panMode && event.kind !== 'pen')) { this.panPointer = { id: event.id, x: event.x, y: event.y }; return; }
       if (event.button !== undefined && event.button > 2) return;
       const pressure = this.normalisedPressure(event);
       this.stroke = { id: event.id, kind: event.kind, x: event.x, y: event.y, rawX: event.x, rawY: event.y, pressure, rawPressure: pressure };
