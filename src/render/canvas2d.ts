@@ -18,6 +18,8 @@ export interface RendererOptions {
   page: boolean;
   /** A page's own color, filled under its content (the area beside a zoomed-out page keeps the host's). */
   pageColor?: string;
+  /** Optional live subset of the document tree, used by hosts for layer-isolation previews. */
+  nodes?: () => LayerNode[];
 }
 
 /**
@@ -125,13 +127,14 @@ export class CanvasRenderer {
     }
     context.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.panX, dpr * view.panY);
     context.imageSmoothingEnabled = view.zoom < 2;
+    const nodes = this.options.nodes?.() ?? editor.root;
     // Blend modes mix with the nodes below them, not with the checkerboard: isolate the root on a transparent group.
-    const isolate = !editor.doc.config.background && editor.root.some((node) => node.entry.visible && (node.entry.blend ?? 'normal') !== 'normal');
+    const isolate = !editor.doc.config.background && nodes.some((node) => node.entry.visible && (node.entry.blend ?? 'normal') !== 'normal');
     if (isolate) {
       const group = this.groupCanvas(0);
-      this.drawNodes(group, editor.root, 1);
+      this.drawNodes(group, nodes, 1);
       context.globalAlpha = 1; context.setTransform(1, 0, 0, 1, 0, 0); context.drawImage(group.canvas, 0, 0);
-    } else this.drawNodes(context, editor.root, 1);
+    } else this.drawNodes(context, nodes, 1);
     context.globalAlpha = 1;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.strokeStyle = this.options.border; context.lineWidth = 1;

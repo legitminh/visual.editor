@@ -66,11 +66,15 @@ Measured on one CPU core in Node: 38 µs per input sample with an 8 px brush and
 
 Strokes store their samples and brush parameters. The outline is drawn as consistently wound circles plus tangent quads filled with the nonzero rule, so translucent strokes don't darken where they overlap themselves. The eraser removes whole strokes. Lasso selects whole strokes, which can then be moved, scaled or deleted.
 
-Paint tools (`src/vector/shapes.ts`) draw fixed-width strokes, and only on vector layers (`editor.canPaint(tool)`):
+Paint tools (`src/vector/shapes.ts`) draw fixed-width strokes. Vector layers keep their editable
+stroke geometry; raster layers paint the same geometry into pixels through the raster stroke engine:
 
 * `highlighter`: a freehand stroke, by default 20 px, yellow and 40% opaque.
 * `line`: a straight stroke from where it starts to the pointer. With `snap` (Shift), its angle snaps to 45° steps.
 * `shape`: square, rectangle, circle or oval (`state.shape`), dragged from corner to corner and stored as a closed polyline, so it saves, erases and selects like any stroke. A shape with no area is discarded.
+
+The eyedropper samples either the composited output of all layers (the default) or the active
+layer/folder output. `sampleColor` is read-only; `pickColor` also makes the sampled color current.
 
 Each paint tool keeps its own size, opacity and color in `state.paints` (`highlighter=20 0.4 #ffd43b` in the main file). The color `currentColor` (`INK`) is the host's ink: strokes keep it in their files, and the renderer resolves it through `editor.ink`, so a host can make it follow its theme.
 

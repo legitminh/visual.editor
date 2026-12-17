@@ -4,7 +4,8 @@ import type { LayerEffect } from '../raster/effects';
 import { formatCommand, formatValue, keyed, parseBoolean, parseCommands, parseNumber, positional, type Arg, type Command } from './syntax';
 
 export type LayerKind = 'raster' | 'vector';
-export type Tool = 'brush' | 'eraser' | 'lasso' | 'pan' | PaintTool;
+export type Tool = 'brush' | 'eraser' | 'eyedropper' | 'lasso' | 'pan' | PaintTool;
+export type ColorSampleSource = 'all' | 'layer';
 
 /** Properties shared by layers and folders. Everything needed to redraw the document lives in the main file. */
 export interface NodeProps {
@@ -58,6 +59,8 @@ export interface EditorState {
   brushOpacity?: number;
   eraser?: string;
   eraserSize?: number;
+  /** What the eyedropper samples; omitted means the composited output of all layers. */
+  eyedropper?: ColorSampleSource;
   /** Highlighter, line and shape settings; omitted ones use their defaults. */
   paints?: Partial<Record<PaintTool, PaintSettings>>;
   /** The shape the shape tool draws. */
@@ -89,7 +92,7 @@ export function defaultDocument(width = 1920, height = 1080): VisualDocument {
   };
 }
 
-const tools: Tool[] = ['brush', 'eraser', 'lasso', 'pan', ...PAINT_TOOLS];
+const tools: Tool[] = ['brush', 'eraser', 'eyedropper', 'lasso', 'pan', ...PAINT_TOOLS];
 const colorPattern = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 /** Drawing colors may also be the host's ink (`currentColor`). */
 const inkColor = (value: string | undefined) => value === INK ? INK : value && colorPattern.test(value) ? value.toLowerCase() : undefined;
@@ -200,6 +203,7 @@ function applyState(document: VisualDocument, options: Record<string, string>) {
   if (options.brush_size) state.brushSize = parseNumber(options.brush_size, 10, 0.5, 5000);
   if (options.brush_opacity) state.brushOpacity = parseNumber(options.brush_opacity, 1, 0, 1);
   if (options.eraser_size) state.eraserSize = parseNumber(options.eraser_size, 30, 0.5, 5000);
+  if (options.eyedropper === 'layer') state.eyedropper = 'layer';
   if (options.layer) state.layer = Math.max(0, Math.round(parseNumber(options.layer, 0)));
   if (options.recent !== undefined) state.recentColors = colors(options.recent).slice(0, 16);
 }
@@ -248,6 +252,7 @@ export function serializeDocument(document: VisualDocument, options: { compact?:
   if (state.brushOpacity !== undefined) stateArgs.push(['brush_opacity', round(state.brushOpacity)]);
   if (state.eraser) stateArgs.push(['eraser', state.eraser]);
   if (state.eraserSize !== undefined) stateArgs.push(['eraser_size', round(state.eraserSize)]);
+  if (state.eyedropper === 'layer') stateArgs.push(['eyedropper', 'layer']);
   if (state.shape) stateArgs.push(['shape', state.shape]);
   for (const tool of PAINT_TOOLS) {
     const paint = state.paints?.[tool];

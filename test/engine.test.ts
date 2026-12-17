@@ -287,6 +287,27 @@ test('layer blend modes persist and flatten like Canvas 2D', async () => {
   assert.deepEqual([...lone.flatten().data], [10, 20, 30, 255]);
 });
 
+test('eyedropper samples active-layer or composited display color and persists its source', () => {
+  const pixel = (rgba: number[]) => ({ width: 1, height: 1, data: new Uint8ClampedArray(rgba) });
+  const editor = VisualEditor.fromImages('pick', 1, 1, [
+    { name: 'base', visible: true, opacity: 1, image: pixel([255, 0, 0, 255]) },
+    { name: 'top', visible: true, opacity: 0.5, image: pixel([0, 0, 255, 255]) }
+  ], { document: true });
+  const hex = (data: Uint8ClampedArray) => `#${[data[0], data[1], data[2]].map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+  const all = hex(editor.flatten().data), layer = hex(editor.flattenNode(editor.activeNode!).data);
+  assert.notEqual(all, layer);
+  assert.equal(editor.sampleColor(0, 0), all);
+  assert.equal(editor.sampleColor(0, 0, 'layer'), layer);
+  editor.setState({ tool: 'eyedropper', eyedropper: 'layer' });
+  assert.equal(editor.pickColor(0, 0), layer);
+  assert.equal(editor.state.color, layer);
+  assert.deepEqual(editor.state.recentColors, []);
+  const reopened = parseDocument(editor.serialize());
+  assert.equal(reopened.state.tool, 'eyedropper');
+  assert.equal(reopened.state.eyedropper, 'layer');
+  assert.equal(editor.sampleColor(-1, 0), undefined);
+});
+
 test('layer effects preview without changing pixels, then apply as one undo step', () => {
   const editor = VisualEditor.fromImages('fx', 100, 100, [{ name: 'square', visible: true, opacity: 1, x: 40, y: 40, image: { width: 20, height: 20, data: new Uint8ClampedArray(20 * 20 * 4).map((_, i) => i % 4 === 0 || i % 4 === 3 ? 255 : 0) } }]);
   const layer = editor.layers[0], surface = layer.raster!, at = (x: number, y: number) => [...surface.read({ x, y, width: 1, height: 1 }).data];
@@ -501,9 +522,16 @@ test('an image tree becomes a new visual document, and exportFiles gives every f
   assert.ok(!editor.dirty, 'exporting does not change the document');
 });
 
-test('highlighter, line and shape draw fixed-width strokes on vector layers, with ink and saved settings', () => {
+test('highlighter, line and shape draw fixed-width strokes on raster and vector layers, with ink and saved settings', () => {
   const editor = VisualEditor.create('page', 400, 300);
-  assert.equal(editor.beginStroke(10, 10, 1, 'line'), false, 'raster layers have no line tool');
+  assert.equal(editor.beginStroke(10, 10, 1, 'line'), true);
+  editor.strokeTo(100, 10, 1); assert.ok(editor.endStroke());
+  assert.ok(editor.activeLayer!.raster!.read({ x: 50, y: 10, width: 1, height: 1 }).data[3], 'line paints raster pixels');
+  editor.setState({ shape: 'rectangle' });
+  editor.beginStroke(200, 20, 1, 'shape'); editor.strokeTo(260, 80, 1); assert.ok(editor.endStroke());
+  assert.ok(editor.activeLayer!.raster!.read({ x: 200, y: 50, width: 1, height: 1 }).data[3], 'shape paints raster pixels');
+  assert.ok(editor.undo());
+  assert.equal(editor.activeLayer!.raster!.read({ x: 200, y: 50, width: 1, height: 1 }).data[3], 0, 'raster shape is one undo step');
   editor.addLayer('vector');
   editor.setPaint('line', { size: 6 });
   assert.equal(editor.beginStroke(10, 10, 0.2, 'line'), true);
