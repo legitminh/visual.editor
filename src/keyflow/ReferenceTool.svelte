@@ -128,7 +128,7 @@
   const points = new Map<number, { x: number; y: number }>();
   let pinch: { id: string; distance: number; scale: number } | undefined;
   function referenceDown(event: PointerEvent, reference: ReferenceAsset) {
-    if ((event.target as Element).closest('button')) return;
+    if ((event.target as Element).closest('button')) { event.stopPropagation(); return; }
     event.preventDefault(); event.stopPropagation(); editor.selectReference(reference.entry.id);
     const element = event.currentTarget as HTMLElement, parent = element.parentElement!.getBoundingClientRect(), rect = element.getBoundingClientRect();
     element.setPointerCapture(event.pointerId); points.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -149,7 +149,8 @@
   function openAttribution(url?: string) { if (url) window.open(url, '_blank', 'noopener,noreferrer'); }
 </script>
 
-<svelte:window onpointermove={moveCrop} onpointerup={() => cropGesture = undefined} onpointercancel={() => cropGesture = undefined}
+<svelte:window onpointermove={(event) => { moveCrop(event); referenceMove(event); }}
+  onpointerup={(event) => { cropGesture = undefined; referenceUp(event); }} onpointercancel={(event) => { cropGesture = undefined; referenceUp(event); }}
   onkeydown={(event) => { if (setup && event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); setup = false; } }} />
 
 <div class="reference-layer" aria-label="reference images">
