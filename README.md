@@ -31,6 +31,21 @@ Documents look like this (lower lines are drawn on top):
 
 See [docs/architecture.md](docs/architecture.md) for the design and the work plan.
 
+## Optional Keyflow UI
+
+The engine stays framework-free. Svelte applications can opt into the shared drawing UI without adding it to clients that only import `visual.editor`:
+
+```svelte
+<script lang="ts">
+  import { ReferenceIcon, ReferenceTool } from 'visual.editor/keyflow';
+</script>
+
+<button aria-label="reference"><ReferenceIcon /></button>
+<div class="viewport"><canvas></canvas><ReferenceTool {editor} /></div>
+```
+
+`ReferenceTool` provides upload and photo drop, Openverse and Wikimedia Commons search, cropping, multiple references, persisted positioning, wheel/pinch zoom and drag movement. Search selections retain their creator, licence and source link. The host must already mount Keyflow and import its stylesheet. Svelte and `@legitminh/keyflow` are optional peers, so importing only the engine never pulls the UI into a static build.
+
 ## Develop
 
 ```sh

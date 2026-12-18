@@ -1,7 +1,7 @@
 import { defaultBrush, type Brush } from './brush/brush';
 import { DEFAULT_BRUSH, DEFAULT_ERASER } from './brush/presets';
 import { decodeImage, encodePng } from './codec/png';
-import { defaultDocument, parseDocument, serializeDocument, type ColorSampleSource, type DocNode, type EditorState, type FolderEntry, type LayerEntry, type LayerKind, type VisualDocument } from './document/model';
+import { defaultDocument, parseDocument, serializeDocument, type ColorSampleSource, type DocNode, type EditorState, type FolderEntry, type LayerEntry, type LayerKind, type ReferenceEntry, type ReferenceSource, type VisualDocument } from './document/model';
 import { compound, History, type HistoryCommand } from './history';
 import { blendPixels, type BlendMode } from './render/blend';
 import { applyLayerEffect, effectMargin, expandRect, type LayerEffect } from './raster/effects';
@@ -51,6 +51,26 @@ export interface LayerIO {
   read(reference: string): Promise<Blob | undefined>;
 }
 
+/** A non-exported reference photograph and its persisted viewport settings. */
+export interface ReferenceAsset {
+  entry: ReferenceEntry;
+  blob?: Blob;
+  missing: boolean;
+  error?: string;
+  version: number;
+  savedVersion: number;
+}
+export interface NewReference {
+  blob: Blob;
+  width: number;
+  height: number;
+  name?: string;
+  source?: ReferenceSource;
+  creator?: string;
+  license?: string;
+  landing?: string;
+}
+
 export interface Selection {
   layerId: string;
   path: [number, number][];
@@ -70,9 +90,9 @@ export interface TransformTarget {
 }
 export interface TransformSession { from: Rect; quad: Quad; targets: TransformTarget[]; allLayers: boolean; version: number }
 
-export interface SavedFile { name: string; data: Uint8Array | string; kind: LayerKind }
+export interface SavedFile { name: string; data: Uint8Array | string; kind: LayerKind | 'reference' }
 export interface SaveResult { main: string; files: SavedFile[] }
-export type EditorChange = 'layers' | 'content' | 'history' | 'state' | 'selection' | 'brushes';
+export type EditorChange = 'layers' | 'content' | 'history' | 'state' | 'selection' | 'brushes' | 'references';
 export type ActiveTool = 'brush' | 'eraser' | PaintTool;
 
 const MAX_LAYERS = 200;
@@ -82,6 +102,7 @@ export const ROOT_ID = 'root';
 const cleanName = (name: string | undefined) => name?.trim() || undefined;
 let layerSequence = 0;
 const layerId = () => `L${(++layerSequence).toString(36)}`;
+let referenceSequence = 0;
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'layer';
 
 /**
@@ -98,6 +119,8 @@ export class VisualEditor {
   readonly history: History;
   /** Brush palette: reference (as written in the document) → brush. */
   readonly brushes = new Map<string, Brush>();
+  /** Reference photographs are visible only in the editor UI, never in flatten/export. */
+  references: ReferenceAsset[] = [];
   activeLayerId = '';
   selection?: Selection;
   transform?: TransformSession;
@@ -124,6 +147,8 @@ export class VisualEditor {
   static async open(text: string, io: LayerIO, options: { base: string; existing?: Iterable<string> }) {
     const editor = new VisualEditor(parseDocument(text), options.base, options.existing);
     editor.root = await editor.loadNodes(editor.doc.layers, io);
+    editor.references = await Promise.all(editor.doc.references.map((reference) => editor.loadReference(reference, io)));
+    if (!editor.references.some((reference) => reference.entry.id === editor.doc.state.reference)) editor.doc.state.reference = editor.references[0]?.entry.id;
     const nodes = editor.nodes;
     editor.activeLayerId = (nodes[editor.doc.state.layer ?? -1] ?? editor.layers.at(-1))?.id ?? '';
     if (!editor.layers.length) editor.addLayerInternal('raster', 'Layer 1');
@@ -211,6 +236,16 @@ export class VisualEditor {
     }
     return layer;
   }
+  private async loadReference(entry: ReferenceEntry, io: LayerIO): Promise<ReferenceAsset> {
+    this.names.add(entry.file.replace(/^.*\//, '').toLowerCase());
+    try {
+      const blob = await io.read(entry.file);
+      return blob ? { entry, blob, missing: false, version: 0, savedVersion: 0 }
+        : { entry, missing: true, version: 0, savedVersion: 0 };
+    } catch (error) {
+      return { entry, missing: true, error: error instanceof Error ? error.message : String(error), version: 0, savedVersion: 0 };
+    }
+  }
 
   // ---------------------------------------------------------------- events
   on(listener: (change: EditorChange) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
@@ -260,6 +295,7 @@ export class VisualEditor {
   }
   get currentBrush() { return this.brush(this.state.brush); }
   get currentEraser() { return this.brush(this.state.eraser, true); }
+  get activeReference() { return this.references.find((reference) => reference.entry.id === this.state.reference) ?? this.references[0]; }
   brushSize(tool: ActiveTool) {
     if (isPaintTool(tool)) return this.paint(tool).size;
     return tool === 'eraser' ? this.state.eraserSize ?? this.currentEraser.size : this.state.brushSize ?? this.currentBrush.size;
@@ -318,6 +354,62 @@ export class VisualEditor {
     Object.assign(this.doc.config, patch);
     this.history.configure({ frames: this.doc.config.history, bytes: this.doc.config.historyMb * 1024 * 1024 });
     this.emit('state');
+  }
+
+  // ---------------------------------------------------------------- references
+  private referenceFileName(name = 'reference') {
+    for (let i = 0; ; i++) {
+      const file = `${this.base}.${slug(name)}${i ? `-${i + 1}` : ''}.png`;
+      if (!this.names.has(file.toLowerCase())) { this.names.add(file.toLowerCase()); return file; }
+    }
+  }
+  private nextReferenceId() {
+    let id: string;
+    do id = `ref-${(++referenceSequence).toString(36)}`; while (this.references.some((reference) => reference.entry.id === id));
+    return id;
+  }
+  /** Add a cropped reference photograph and select it. */
+  addReference(reference: NewReference) {
+    const id = this.nextReferenceId();
+    const entry: ReferenceEntry = { id, file: this.referenceFileName(reference.name), width: reference.width, height: reference.height,
+      x: 0.68, y: 0.08, scale: 1, ...(reference.name ? { name: reference.name } : {}),
+      ...(reference.source ? { source: reference.source } : {}), ...(reference.creator ? { creator: reference.creator } : {}),
+      ...(reference.license ? { license: reference.license } : {}), ...(reference.landing ? { landing: reference.landing } : {}) };
+    const asset: ReferenceAsset = { entry, blob: reference.blob, missing: false, version: 1, savedVersion: 0 };
+    this.references.push(asset); this.state.reference = id; this.emit('references', 'state');
+    return asset;
+  }
+  /** Replace the selected reference's pixels while keeping its position and id. */
+  replaceReference(id: string, reference: NewReference) {
+    const asset = this.references.find((item) => item.entry.id === id);
+    if (!asset) return undefined;
+    asset.entry = { ...asset.entry, width: reference.width, height: reference.height,
+      ...(reference.name ? { name: reference.name } : {}), ...(reference.source ? { source: reference.source } : {}),
+      creator: reference.creator, license: reference.license, landing: reference.landing };
+    asset.blob = reference.blob; asset.missing = false; asset.error = undefined; asset.version++;
+    this.state.reference = id; this.emit('references', 'state');
+    return asset;
+  }
+  /** Move or zoom a reference using normalized viewport coordinates. */
+  updateReference(id: string, patch: Partial<Pick<ReferenceEntry, 'x' | 'y' | 'scale' | 'name'>>) {
+    const asset = this.references.find((item) => item.entry.id === id);
+    if (!asset) return false;
+    asset.entry = { ...asset.entry, ...patch,
+      ...(patch.x === undefined ? {} : { x: Math.max(0, Math.min(1, patch.x)) }),
+      ...(patch.y === undefined ? {} : { y: Math.max(0, Math.min(1, patch.y)) }),
+      ...(patch.scale === undefined ? {} : { scale: Math.max(0.2, Math.min(8, patch.scale)) }) };
+    this.emit('references', 'state'); return true;
+  }
+  selectReference(id: string) {
+    if (!this.references.some((reference) => reference.entry.id === id)) return false;
+    this.state.reference = id; this.emit('references', 'state'); return true;
+  }
+  removeReference(id: string) {
+    const index = this.references.findIndex((reference) => reference.entry.id === id);
+    if (index < 0) return false;
+    this.references.splice(index, 1);
+    if (this.state.reference === id) this.state.reference = this.references[Math.min(index, this.references.length - 1)]?.entry.id;
+    this.emit('references', 'state'); return true;
   }
 
   // ---------------------------------------------------------------- history
@@ -799,6 +891,7 @@ export class VisualEditor {
   serialize(compact = false) {
     const toDoc = (nodes: LayerNode[]): DocNode[] => nodes.map((node) => isFolder(node) ? { ...node.entry, children: toDoc(node.children) } : node.entry);
     this.doc.layers = toDoc(this.root);
+    this.doc.references = this.references.map((reference) => reference.entry);
     this.doc.state.layer = Math.max(0, this.nodes.findIndex((node) => node.id === this.activeLayerId));
     return serializeDocument(this.doc, { compact });
   }
@@ -807,7 +900,7 @@ export class VisualEditor {
   private signature() {
     return this.persistState ? this.serialize() : JSON.stringify(this.nodes.map((node) => [node.id, node.entry, isFolder(node) ? node.children.map((child) => child.id) : []]));
   }
-  get dirty() { return this.layers.some((layer) => this.isLayerDirty(layer)) || this.signature() !== this.savedSignature; }
+  get dirty() { return this.layers.some((layer) => this.isLayerDirty(layer)) || this.references.some((reference) => reference.version !== reference.savedVersion) || this.signature() !== this.savedSignature; }
 
   /**
    * Produce the main text plus every changed layer file. Raster layers are cropped to their content,
@@ -829,6 +922,11 @@ export class VisualEditor {
         files.push({ name: layer.entry.file, kind: 'vector', data: serializeVector(layer.vector, this.width, this.height) });
       }
     }
+    for (const reference of this.references) {
+      if (!reference.blob || reference.version === reference.savedVersion) continue;
+      versions.set(reference.entry.id, reference.version);
+      files.push({ name: reference.entry.file, kind: 'reference', data: new Uint8Array(await reference.blob.arrayBuffer()) });
+    }
     return { main: this.serialize(), files, versions };
   }
   /**
@@ -848,14 +946,17 @@ export class VisualEditor {
         files.push({ name: layer.entry.file, kind: 'vector', data: serializeVector(layer.vector, this.width, this.height) });
       }
     }
+    for (const reference of this.references) if (reference.blob && !reference.missing)
+      files.push({ name: reference.entry.file, kind: 'reference', data: new Uint8Array(await reference.blob.arrayBuffer()) });
     const toDoc = (nodes: LayerNode[]): DocNode[] => nodes.map((node) => isFolder(node) ? { ...node.entry, children: toDoc(node.children) } : { ...node.entry, ...offsets.get(node) });
-    const main = serializeDocument({ ...this.doc, layers: toDoc(this.root), state: { ...this.doc.state, layer: Math.max(0, this.nodes.findIndex((node) => node.id === this.activeLayerId)) } });
+    const main = serializeDocument({ ...this.doc, references: this.references.map((reference) => reference.entry), layers: toDoc(this.root), state: { ...this.doc.state, layer: Math.max(0, this.nodes.findIndex((node) => node.id === this.activeLayerId)) } });
     return { main, files };
   }
   markSaved(result: { main: string; versions: Map<string, number> }) {
     for (const layer of this.layers) { const version = result.versions.get(layer.id); if (version !== undefined) layer.savedVersion = version; }
+    for (const reference of this.references) { const version = result.versions.get(reference.entry.id); if (version !== undefined) reference.savedVersion = version; }
     this.savedSignature = this.persistState ? result.main : this.signature();
-    this.emit('state');
+    this.emit('references', 'state');
   }
 
   // ---------------------------------------------------------------- flattening

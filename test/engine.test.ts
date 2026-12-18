@@ -100,6 +100,27 @@ test('editor saves cropped raster layers and vector layers, reports missing laye
   reopened.undo(); assert.equal(reopened.layers[1].vector!.strokes.length, 1);
 });
 
+test('reference photographs persist separately and never enter the flattened image', async () => {
+  const editor = VisualEditor.create('study', 100, 80);
+  const before = [...editor.flatten(undefined, '#ffffff').data];
+  const reference = editor.addReference({ blob: new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }), width: 640, height: 480,
+    name: 'mountain', source: 'openverse', creator: 'example artist', license: 'CC BY 4.0', landing: 'https://example.test/mountain' });
+  editor.setState({ tool: 'reference' });
+  editor.updateReference(reference.entry.id, { x: 0.25, y: 0.4, scale: 1.5 });
+  assert.deepEqual([...editor.flatten(undefined, '#ffffff').data], before);
+  const saved = await editor.save();
+  assert.equal(saved.files.find((file) => file.kind === 'reference')?.name, 'study.mountain.png');
+  assert.match(saved.main, /\\image_editor_reference\[study\.mountain\.png, id=ref-[^,]+, width=640, height=480, x=0\.25, y=0\.4, scale=1\.5/);
+  const files = new Map(saved.files.map((file) => [file.name, new Blob([file.data as BlobPart])]));
+  const reopened = await VisualEditor.open(saved.main, { read: async (name) => files.get(name) }, { base: 'study' });
+  assert.equal(reopened.references.length, 1);
+  assert.deepEqual(reopened.activeReference?.entry, reference.entry);
+  assert.equal(reopened.activeReference?.blob?.size, 3);
+  assert.equal(reopened.state.tool, 'reference');
+  reopened.removeReference(reference.entry.id);
+  assert.equal(reopened.references.length, 0);
+});
+
 test('lasso clears and transforms raster pixels as single undoable operations', () => {
   const editor = VisualEditor.create('t', 300, 200), surface = editor.activeLayer!.raster!;
   surface.write(0, 0, { width: 300, height: 200, data: new Uint8ClampedArray(300 * 200 * 4).fill(255) });

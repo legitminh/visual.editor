@@ -4,8 +4,28 @@ import type { LayerEffect } from '../raster/effects';
 import { formatCommand, formatValue, keyed, parseBoolean, parseCommands, parseNumber, positional, type Arg, type Command } from './syntax';
 
 export type LayerKind = 'raster' | 'vector';
-export type Tool = 'brush' | 'eraser' | 'eyedropper' | 'lasso' | 'pan' | PaintTool;
+export type Tool = 'brush' | 'eraser' | 'eyedropper' | 'reference' | 'lasso' | 'pan' | PaintTool;
 export type ColorSampleSource = 'all' | 'layer';
+export type ReferenceSource = 'upload' | 'openverse' | 'wikimedia';
+
+/** A reference photograph displayed over the editor but never included in image exports. */
+export interface ReferenceEntry {
+  id: string;
+  /** Reference image asset, resolved by the host relative to the main file. */
+  file: string;
+  width: number;
+  height: number;
+  /** Normalized top-left position in the drawing viewport. */
+  x: number;
+  y: number;
+  /** Viewer scale; 1 is the default compact reference window. */
+  scale: number;
+  name?: string;
+  source?: ReferenceSource;
+  creator?: string;
+  license?: string;
+  landing?: string;
+}
 
 /** Properties shared by layers and folders. Everything needed to redraw the document lives in the main file. */
 export interface NodeProps {
@@ -61,6 +81,8 @@ export interface EditorState {
   eraserSize?: number;
   /** What the eyedropper samples; omitted means the composited output of all layers. */
   eyedropper?: ColorSampleSource;
+  /** Id of the selected reference photograph. */
+  reference?: string;
   /** Highlighter, line and shape settings; omitted ones use their defaults. */
   paints?: Partial<Record<PaintTool, PaintSettings>>;
   /** The shape the shape tool draws. */
@@ -75,6 +97,8 @@ export interface VisualDocument {
   state: EditorState;
   /** Brush palette: references to brush files, resolved by the host. */
   brushes: string[];
+  /** Reference photographs are editor aids and never part of the flattened image. */
+  references: ReferenceEntry[];
   /** Root children, bottom to top. In the text file, lower lines are drawn on top of upper lines, in every folder. */
   layers: DocNode[];
   /** Text that is not an image_editor command (comments, notes); preserved at the top of the file. */
@@ -88,11 +112,11 @@ export function defaultDocument(width = 1920, height = 1080): VisualDocument {
   return {
     config: { width, height, history: 100, historyMb: 256, palette: [...DEFAULT_PALETTE] },
     state: { tool: 'brush', color: '#202733', recentColors: [] },
-    brushes: [], layers: [], notes: []
+    brushes: [], references: [], layers: [], notes: []
   };
 }
 
-const tools: Tool[] = ['brush', 'eraser', 'eyedropper', 'lasso', 'pan', ...PAINT_TOOLS];
+const tools: Tool[] = ['brush', 'eraser', 'eyedropper', 'reference', 'lasso', 'pan', ...PAINT_TOOLS];
 const colorPattern = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 /** Drawing colors may also be the host's ink (`currentColor`). */
 const inkColor = (value: string | undefined) => value === INK ? INK : value && colorPattern.test(value) ? value.toLowerCase() : undefined;
@@ -156,7 +180,7 @@ export function formatEffect(effect: LayerEffect, compact = false) {
   return formatCommand(compact ? 'e' : 'image_editor_effect', [kind, ...Object.entries(values).map(([key, value]) => [key, typeof value === 'number' ? round(value) : value] as [string, string | number])]);
 }
 
-const aliases: Record<string, string> = { r: 'image_editor_raster', v: 'image_editor_vector', f: 'image_editor_folder', c: 'image_editor_config', s: 'image_editor_state', b: 'image_editor_brushes', e: 'image_editor_effect' };
+const aliases: Record<string, string> = { r: 'image_editor_raster', v: 'image_editor_vector', f: 'image_editor_folder', q: 'image_editor_reference', c: 'image_editor_config', s: 'image_editor_state', b: 'image_editor_brushes', e: 'image_editor_effect' };
 function parseNode(command: Command): DocNode | undefined {
   switch (command.name) {
     case 'image_editor_raster': return layerEntry('raster', command.args);
@@ -204,8 +228,27 @@ function applyState(document: VisualDocument, options: Record<string, string>) {
   if (options.brush_opacity) state.brushOpacity = parseNumber(options.brush_opacity, 1, 0, 1);
   if (options.eraser_size) state.eraserSize = parseNumber(options.eraser_size, 30, 0.5, 5000);
   if (options.eyedropper === 'layer') state.eyedropper = 'layer';
+  if (options.reference) state.reference = options.reference;
   if (options.layer) state.layer = Math.max(0, Math.round(parseNumber(options.layer, 0)));
   if (options.recent !== undefined) state.recentColors = colors(options.recent).slice(0, 16);
+}
+
+function parseReference(args: Arg[]): ReferenceEntry | undefined {
+  const [file] = positional(args), o = keyed(args), reference = o.file ?? file;
+  if (!reference) return undefined;
+  return {
+    id: o.id?.trim() || reference,
+    file: reference,
+    width: Math.round(parseNumber(o.width ?? o.w, 1, 1, 65535)),
+    height: Math.round(parseNumber(o.height ?? o.h, 1, 1, 65535)),
+    x: parseNumber(o.x, 0.68, 0, 1), y: parseNumber(o.y, 0.08, 0, 1),
+    scale: parseNumber(o.scale, 1, 0.2, 8),
+    ...(o.name?.trim() ? { name: o.name.trim() } : {}),
+    ...(['upload', 'openverse', 'wikimedia'].includes(o.source) ? { source: o.source as ReferenceSource } : {}),
+    ...(o.creator?.trim() ? { creator: o.creator.trim() } : {}),
+    ...(o.license?.trim() ? { license: o.license.trim() } : {}),
+    ...(o.landing?.trim() ? { landing: o.landing.trim() } : {})
+  };
 }
 
 /** Expand the compact domain operator `\image_editor[\r[...]\v[...]\c[...]\b[...]]`. */
@@ -228,6 +271,7 @@ export function parseDocument(text: string): VisualDocument {
         case 'image_editor_config': applyConfig(document, options); break;
         case 'image_editor_state': applyState(document, options); break;
         case 'image_editor_brushes': document.brushes.push(...positional(command.args)); break;
+        case 'image_editor_reference': { const reference = parseReference(command.args); if (reference) document.references.push(reference); break; }
         case 'image_editor_raster': case 'image_editor_vector': case 'image_editor_folder': {
           const node = parseNode(command);
           if (node) document.layers.push(node);
@@ -238,6 +282,7 @@ export function parseDocument(text: string): VisualDocument {
     }
   }
   document.brushes = [...new Set(document.brushes)];
+  document.references = document.references.filter((reference, index, all) => all.findIndex((item) => item.id === reference.id) === index);
   return document;
 }
 
@@ -253,6 +298,7 @@ export function serializeDocument(document: VisualDocument, options: { compact?:
   if (state.eraser) stateArgs.push(['eraser', state.eraser]);
   if (state.eraserSize !== undefined) stateArgs.push(['eraser_size', round(state.eraserSize)]);
   if (state.eyedropper === 'layer') stateArgs.push(['eyedropper', 'layer']);
+  if (state.reference) stateArgs.push(['reference', state.reference]);
   if (state.shape) stateArgs.push(['shape', state.shape]);
   for (const tool of PAINT_TOOLS) {
     const paint = state.paints?.[tool];
@@ -264,6 +310,7 @@ export function serializeDocument(document: VisualDocument, options: { compact?:
   if (compact) {
     const inner = [formatCommand('c', configArgs), formatCommand('s', stateArgs),
       ...(document.brushes.length ? [formatCommand('b', document.brushes)] : []),
+      ...document.references.map((reference) => formatReference(reference, true)),
       ...document.layers.map((node) => formatNode(node, true, ''))];
     return [...document.notes, `\\image_editor[${inner.join('')}]`].join('\n') + '\n';
   }
@@ -272,8 +319,20 @@ export function serializeDocument(document: VisualDocument, options: { compact?:
     formatCommand('image_editor_config', configArgs),
     formatCommand('image_editor_state', stateArgs),
     ...(document.brushes.length ? [formatCommand('image_editor_brushes', document.brushes, document.brushes.length > 3)] : []),
+    ...document.references.map((reference) => formatReference(reference, false)),
     ...document.layers.map((node) => formatNode(node, false, ''))
   ].join('\n') + '\n';
+}
+
+function formatReference(reference: ReferenceEntry, compact: boolean) {
+  const args: (string | [string, string | number])[] = [reference.file, ['id', reference.id], ['width', reference.width], ['height', reference.height],
+    ['x', round(reference.x)], ['y', round(reference.y)], ['scale', round(reference.scale)]];
+  if (reference.name) args.push(['name', reference.name]);
+  if (reference.source) args.push(['source', reference.source]);
+  if (reference.creator) args.push(['creator', reference.creator]);
+  if (reference.license) args.push(['license', reference.license]);
+  if (reference.landing) args.push(['landing', reference.landing]);
+  return formatCommand(compact ? 'q' : 'image_editor_reference', args);
 }
 
 /** One layer or folder; a folder's children follow in a bracketed list, one per line and indented. */
@@ -300,4 +359,4 @@ const round = (value: number) => Math.round(value * 1000) / 1000;
 export function isVisualDocumentName(name: string) { return name.toLowerCase().endsWith(VISUAL_EXTENSION); }
 
 /** Quick check used by hosts to decide whether a text file is a visual document. */
-export function looksLikeVisualDocument(text: string) { return /\\image_editor(?:_config|_state|_raster|_vector|_folder|_brushes)?\[/.test(text); }
+export function looksLikeVisualDocument(text: string) { return /\\image_editor(?:_config|_state|_raster|_vector|_folder|_brushes|_reference)?\[/.test(text); }

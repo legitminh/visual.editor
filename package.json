@@ -6,17 +6,29 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": { "types": "./src/index.ts", "default": "./src/index.ts" }
+    ".": { "types": "./src/index.ts", "default": "./src/index.ts" },
+    "./keyflow": { "types": "./src/keyflow/index.ts", "svelte": "./src/keyflow/index.ts", "default": "./src/keyflow/index.ts" }
   },
   "files": ["src"],
   "scripts": {
-    "check": "tsc --noEmit -p tsconfig.json",
+    "check": "tsc --noEmit -p tsconfig.json && svelte-check --tsconfig ./tsconfig.json",
     "test": "node --import tsx --test test/*.test.ts"
   },
   "repository": { "type": "git", "url": "https://github.com/legitminh/visual.editor.git" },
   "devDependencies": {
+    "@legitminh/keyflow": "github:legitminh/keyflow#70f253d2e3ef674b1ba08881484af48a0fc0a483",
+    "svelte": "^5.57.3",
+    "svelte-check": "^4.6.0",
     "tsx": "^4.20.0",
     "typescript": "^6.0.3",
     "@types/node": "^24"
+  },
+  "peerDependencies": {
+    "@legitminh/keyflow": ">=0.29.3",
+    "svelte": "^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@legitminh/keyflow": { "optional": true },
+    "svelte": { "optional": true }
   }
 }
