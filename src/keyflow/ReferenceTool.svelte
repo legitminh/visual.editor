@@ -170,7 +170,8 @@
 </div>
 
 <InputFrame active={setup} name="reference setup">
-  <div class="reference-setup" hidden={!setup} role="dialog" aria-modal="true" aria-label="reference setup">
+  <div class="reference-setup" hidden={!setup} role="dialog" aria-modal="true" aria-label="reference setup" tabindex="-1"
+    onpointerdown={(event) => event.stopPropagation()} onwheel={(event) => event.stopPropagation()}>
     <div class="reference-stage" bind:this={stage} onscroll={checkOverflow}>
       <div class="stage-actions"><Button on_close={() => setup = false}>back</Button></div>
       <h2>reference setup</h2>
