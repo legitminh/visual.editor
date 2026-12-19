@@ -331,6 +331,22 @@ test('eyedropper samples active-layer or composited display color and persists i
   assert.equal(editor.sampleColor(-1, 0), undefined);
 });
 
+test('a reference crop is a saved view of the whole image, cleared by a new image', async () => {
+  const editor = VisualEditor.create('view', 100, 80);
+  const reference = editor.addReference({ blob: new Blob([new Uint8Array([1])], { type: 'image/png' }), width: 400, height: 200, name: 'photo' });
+  editor.updateReference(reference.entry.id, { view: { x: 0.25, y: 0.1, width: 0.5, height: 0.6 } });
+  assert.deepEqual(reference.entry.width, 400);
+  const saved = await editor.save();
+  assert.match(saved.main, /view=0\.25 0\.1 0\.5 0\.6/);
+  assert.deepEqual(parseDocument(saved.main).references[0].view, { x: 0.25, y: 0.1, width: 0.5, height: 0.6 });
+  editor.updateReference(reference.entry.id, { view: { x: 0, y: 0, width: 1, height: 1 } });
+  assert.equal(editor.references[0].entry.view, undefined);
+  editor.updateReference(reference.entry.id, { view: { x: 0.9, y: 0, width: 0.5, height: 2 } });
+  assert.deepEqual(editor.references[0].entry.view, { x: 0.5, y: 0, width: 0.5, height: 1 });
+  editor.replaceReference(reference.entry.id, { blob: new Blob([new Uint8Array([2])], { type: 'image/png' }), width: 10, height: 10 });
+  assert.equal(editor.references[0].entry.view, undefined);
+});
+
 test('layer effects preview without changing pixels, then apply as one undo step', () => {
   const editor = VisualEditor.fromImages('fx', 100, 100, [{ name: 'square', visible: true, opacity: 1, x: 40, y: 40, image: { width: 20, height: 20, data: new Uint8ClampedArray(20 * 20 * 4).map((_, i) => i % 4 === 0 || i % 4 === 3 ? 255 : 0) } }]);
   const layer = editor.layers[0], surface = layer.raster!, at = (x: number, y: number) => [...surface.read({ x, y, width: 1, height: 1 }).data];

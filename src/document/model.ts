@@ -7,6 +7,16 @@ export type LayerKind = 'raster' | 'vector';
 export type Tool = 'brush' | 'eraser' | 'lasso' | 'pan' | PaintTool;
 export type ColorSampleSource = 'all' | 'layer';
 export type ReferenceSource = 'upload' | 'openverse' | 'wikimedia';
+export interface ReferenceView { x: number; y: number; width: number; height: number }
+
+/** A view rectangle inside the image, or undefined for the whole image. */
+export function normalizeView(view: ReferenceView | undefined): ReferenceView | undefined {
+  if (!view || ![view.x, view.y, view.width, view.height].every(Number.isFinite)) return undefined;
+  const width = Math.max(0.01, Math.min(1, view.width)), height = Math.max(0.01, Math.min(1, view.height));
+  const x = Math.max(0, Math.min(1 - width, view.x)), y = Math.max(0, Math.min(1 - height, view.y));
+  if (x < 1e-4 && y < 1e-4 && width > 1 - 1e-4 && height > 1 - 1e-4) return undefined;
+  return { x, y, width, height };
+}
 
 /** A reference photograph displayed over the editor but never included in image exports. */
 export interface ReferenceEntry {
@@ -18,8 +28,10 @@ export interface ReferenceEntry {
   /** Normalized top-left position in the drawing viewport. */
   x: number;
   y: number;
-  /** Viewer scale; 1 is the default compact reference window. */
+  /** Viewer scale of the whole image; 1 is the default compact reference window. */
   scale: number;
+  /** The part of the image shown, normalized (a crop that keeps the whole image); omitted means all of it. */
+  view?: ReferenceView;
   name?: string;
   source?: ReferenceSource;
   creator?: string;
@@ -233,6 +245,11 @@ function applyState(document: VisualDocument, options: Record<string, string>) {
   if (options.recent !== undefined) state.recentColors = colors(options.recent).slice(0, 16);
 }
 
+function viewArg(value: string | undefined) {
+  const [x, y, width, height] = (value ?? '').trim().split(/\s+/).map(Number);
+  const view = value ? normalizeView({ x, y, width, height }) : undefined;
+  return view ? { view } : {};
+}
 function parseReference(args: Arg[]): ReferenceEntry | undefined {
   const [file] = positional(args), o = keyed(args), reference = o.file ?? file;
   if (!reference) return undefined;
@@ -243,6 +260,7 @@ function parseReference(args: Arg[]): ReferenceEntry | undefined {
     height: Math.round(parseNumber(o.height ?? o.h, 1, 1, 65535)),
     x: parseNumber(o.x, 0.68, 0, 1), y: parseNumber(o.y, 0.08, 0, 1),
     scale: parseNumber(o.scale, 1, 0.2, 8),
+    ...viewArg(o.view),
     ...(o.name?.trim() ? { name: o.name.trim() } : {}),
     ...(['upload', 'openverse', 'wikimedia'].includes(o.source) ? { source: o.source as ReferenceSource } : {}),
     ...(o.creator?.trim() ? { creator: o.creator.trim() } : {}),
@@ -327,6 +345,7 @@ export function serializeDocument(document: VisualDocument, options: { compact?:
 function formatReference(reference: ReferenceEntry, compact: boolean) {
   const args: (string | [string, string | number])[] = [reference.file, ['id', reference.id], ['width', reference.width], ['height', reference.height],
     ['x', round(reference.x)], ['y', round(reference.y)], ['scale', round(reference.scale)]];
+  if (reference.view) args.push(['view', [reference.view.x, reference.view.y, reference.view.width, reference.view.height].map(round).join(' ')]);
   if (reference.name) args.push(['name', reference.name]);
   if (reference.source) args.push(['source', reference.source]);
   if (reference.creator) args.push(['creator', reference.creator]);

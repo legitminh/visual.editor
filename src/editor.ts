@@ -1,7 +1,7 @@
 import { defaultBrush, type Brush } from './brush/brush';
 import { DEFAULT_BRUSH, DEFAULT_ERASER } from './brush/presets';
 import { decodeImage, encodePng } from './codec/png';
-import { defaultDocument, parseDocument, serializeDocument, type ColorSampleSource, type DocNode, type EditorState, type FolderEntry, type LayerEntry, type LayerKind, type ReferenceEntry, type ReferenceSource, type VisualDocument } from './document/model';
+import { defaultDocument, normalizeView, parseDocument, serializeDocument, type ColorSampleSource, type DocNode, type EditorState, type FolderEntry, type LayerEntry, type LayerKind, type ReferenceEntry, type ReferenceSource, type VisualDocument } from './document/model';
 import { compound, History, type HistoryCommand } from './history';
 import { blendPixels, type BlendMode } from './render/blend';
 import { applyLayerEffect, effectMargin, expandRect, type LayerEffect } from './raster/effects';
@@ -379,22 +379,25 @@ export class VisualEditor {
     this.references.push(asset); this.state.reference = id; this.emit('references', 'state');
     return asset;
   }
-  /** Replace the selected reference's pixels while keeping its position and id. */
+  /** Replace the selected reference's pixels while keeping its position and id. A new image is shown whole. */
   replaceReference(id: string, reference: NewReference) {
     const asset = this.references.find((item) => item.entry.id === id);
     if (!asset) return undefined;
-    asset.entry = { ...asset.entry, width: reference.width, height: reference.height,
+    const { view: _view, ...entry } = asset.entry;
+    asset.entry = { ...entry, width: reference.width, height: reference.height,
       ...(reference.name ? { name: reference.name } : {}), ...(reference.source ? { source: reference.source } : {}),
       creator: reference.creator, license: reference.license, landing: reference.landing };
     asset.blob = reference.blob; asset.missing = false; asset.error = undefined; asset.version++;
     this.state.reference = id; this.emit('references', 'state');
     return asset;
   }
-  /** Move or zoom a reference using normalized viewport coordinates. */
-  updateReference(id: string, patch: Partial<Pick<ReferenceEntry, 'x' | 'y' | 'scale' | 'name'>>) {
+  /** Move, zoom or crop (`view`, never touching the image) a reference using normalized viewport coordinates. */
+  updateReference(id: string, patch: Partial<Pick<ReferenceEntry, 'x' | 'y' | 'scale' | 'name' | 'view'>>) {
     const asset = this.references.find((item) => item.entry.id === id);
     if (!asset) return false;
-    asset.entry = { ...asset.entry, ...patch,
+    const { view: _view, ...entry } = asset.entry, view = 'view' in patch ? normalizeView(patch.view) : asset.entry.view;
+    const { view: _patchView, ...rest } = patch;
+    asset.entry = { ...entry, ...rest, ...(view ? { view } : {}),
       ...(patch.x === undefined ? {} : { x: Math.max(0, Math.min(1, patch.x)) }),
       ...(patch.y === undefined ? {} : { y: Math.max(0, Math.min(1, patch.y)) }),
       ...(patch.scale === undefined ? {} : { scale: Math.max(0.2, Math.min(8, patch.scale)) }) };
