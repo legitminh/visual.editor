@@ -319,13 +319,15 @@ test('eyedropper samples active-layer or composited display color and persists i
   assert.notEqual(all, layer);
   assert.equal(editor.sampleColor(0, 0), all);
   assert.equal(editor.sampleColor(0, 0, 'layer'), layer);
-  editor.setState({ tool: 'eyedropper', eyedropper: 'layer' });
+  editor.setState({ eyedropper: 'layer' });
   assert.equal(editor.pickColor(0, 0), layer);
   assert.equal(editor.state.color, layer);
   assert.deepEqual(editor.state.recentColors, []);
   const reopened = parseDocument(editor.serialize());
-  assert.equal(reopened.state.tool, 'eyedropper');
+  assert.equal(reopened.state.tool, 'brush');
   assert.equal(reopened.state.eyedropper, 'layer');
+  // The eyedropper is a momentary brush ability, not a tool: older documents left on it open on the brush.
+  assert.equal(parseDocument(editor.serialize().replace('tool=brush', 'tool=eyedropper')).state.tool, 'brush');
   assert.equal(editor.sampleColor(-1, 0), undefined);
 });
 
