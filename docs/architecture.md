@@ -73,8 +73,11 @@ stroke geometry; raster layers paint the same geometry into pixels through the r
 * `line`: a straight stroke from where it starts to the pointer. With `snap` (Shift), its angle snaps to 45° steps.
 * `shape`: square, rectangle, circle or oval (`state.shape`), dragged from corner to corner and stored as a closed polyline, so it saves, erases and selects like any stroke. A shape with no area is discarded.
 
-The eyedropper samples either the composited output of all layers (the default) or the active
-layer/folder output. `sampleColor` is read-only; `pickColor` also makes the sampled color current.
+The eyedropper is a momentary ability of the drawing tools, not a tool of its own: a host arms it,
+samples with `sampleColor` while the pointer is down (to preview the color), and gives the last color
+to the brush or paint tool on release, which is active again. It samples either the composited
+output of all layers (the default) or the active layer/folder output (`state.eyedropper`).
+`sampleColor` is read-only; `pickColor` also makes the sampled color the brush color.
 
 Each paint tool keeps its own size, opacity and color in `state.paints` (`highlighter=20 0.4 #ffd43b` in the main file). The color `currentColor` (`INK`) is the host's ink: strokes keep it in their files, and the renderer resolves it through `editor.ink`, so a host can make it follow its theme.
 

@@ -44,7 +44,7 @@ The engine stays framework-free. Svelte applications can opt into the shared dra
 <div class="viewport"><canvas></canvas><ReferenceTool {editor} /></div>
 ```
 
-`ReferenceTool` provides upload and photo drop, Openverse and Wikimedia Commons search, cropping, multiple references, persisted positioning, wheel/pinch zoom and drag movement. Search selections retain their creator, licence and source link. The host must already mount Keyflow and import its stylesheet. Svelte and `@legitminh/keyflow` are optional peers, so importing only the engine never pulls the UI into a static build.
+`ReferenceTool` provides upload and photo drop, Openverse and Wikimedia Commons search, cropping, multiple references, persisted positioning, wheel/pinch zoom and drag movement. Search selections retain their creator, licence and source link. `EyedropperIcon` is a pipette whose glass shows its `color` prop, so a toolbar button can show the brush color and, while sampling, the color under the pointer. The host must already mount Keyflow and import its stylesheet. Svelte and `@legitminh/keyflow` are optional peers, so importing only the engine never pulls the UI into a static build.
 
 ## Develop
 
