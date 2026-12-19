@@ -4,13 +4,19 @@ import type { VisualEditor } from '../index';
 export interface ReferenceToolProps {
   editor: VisualEditor;
   disabled?: boolean;
+  /** Bindable: whether the reference panes are shown. Defaults to shown when the drawing has references. */
+  visible?: boolean;
   onnotice?: (message: string) => void;
 }
 
 export interface ReferenceToolExports {
+  /** Show the panes; with no references, the tools pane (add image, search). */
   open(): void;
+  /** Hide every pane. */
+  close(): void;
+  toggle(): void;
 }
 
-declare const ReferenceTool: Component<ReferenceToolProps, ReferenceToolExports>;
+declare const ReferenceTool: Component<ReferenceToolProps, ReferenceToolExports, 'visible'>;
 
 export default ReferenceTool;

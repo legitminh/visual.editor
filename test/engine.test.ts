@@ -105,7 +105,6 @@ test('reference photographs persist separately and never enter the flattened ima
   const before = [...editor.flatten(undefined, '#ffffff').data];
   const reference = editor.addReference({ blob: new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }), width: 640, height: 480,
     name: 'mountain', source: 'openverse', creator: 'example artist', license: 'CC BY 4.0', landing: 'https://example.test/mountain' });
-  editor.setState({ tool: 'reference' });
   editor.updateReference(reference.entry.id, { x: 0.25, y: 0.4, scale: 1.5 });
   assert.deepEqual([...editor.flatten(undefined, '#ffffff').data], before);
   const saved = await editor.save();
@@ -116,7 +115,8 @@ test('reference photographs persist separately and never enter the flattened ima
   assert.equal(reopened.references.length, 1);
   assert.deepEqual(reopened.activeReference?.entry, reference.entry);
   assert.equal(reopened.activeReference?.blob?.size, 3);
-  assert.equal(reopened.state.tool, 'reference');
+  // Reference panes are shown and hidden by the host, not chosen as a tool: older documents open on the brush.
+  assert.equal(parseDocument(saved.main.replace(/tool=\w+/, 'tool=reference')).state.tool, 'brush');
   reopened.removeReference(reference.entry.id);
   assert.equal(reopened.references.length, 0);
 });
