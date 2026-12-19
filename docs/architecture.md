@@ -79,6 +79,8 @@ to the brush or paint tool on release, which is active again. It samples either 
 output of all layers (the default) or the active layer/folder output (`state.eyedropper`).
 `sampleColor` is read-only; `pickColor` also makes the sampled color the brush color.
 
+Reference photographs are never exported. Each keeps its whole image; `x`, `y` and `scale` place and size its pane, and an optional `view` (`view=x y w h`, normalized) is the part shown, so cropping is reversible. `updateReference(id, { view })` sets it (the whole image clears it), and `replaceReference` shows a new image whole.
+
 Each paint tool keeps its own size, opacity and color in `state.paints` (`highlighter=20 0.4 #ffd43b` in the main file). The color `currentColor` (`INK`) is the host's ink: strokes keep it in their files, and the renderer resolves it through `editor.ink`, so a host can make it follow its theme.
 
 `VisualEditor.vectorPage(base, width, height, strokes)` builds an editor holding a single vector layer and no main file. Hosts use it to edit a plain vector SVG as a page; `resizeCanvas` grows or shrinks the page without adding an undo step.
