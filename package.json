@@ -16,7 +16,7 @@
   },
   "repository": { "type": "git", "url": "https://github.com/legitminh/visual.editor.git" },
   "devDependencies": {
-    "@legitminh/keyflow": "github:legitminh/keyflow#70f253d2e3ef674b1ba08881484af48a0fc0a483",
+    "@legitminh/keyflow": "github:legitminh/keyflow#98fadbb67624fce2090d504b1bcd3226cc94eb80",
     "svelte": "^5.57.3",
     "svelte-check": "^4.6.0",
     "tsx": "^4.20.0",
@@ -24,7 +24,7 @@
     "@types/node": "^24"
   },
   "peerDependencies": {
-    "@legitminh/keyflow": ">=0.29.3",
+    "@legitminh/keyflow": ">=0.31.0",
     "svelte": "^5.0.0"
   },
   "peerDependenciesMeta": {

@@ -4,7 +4,7 @@ import type { LayerEffect } from '../raster/effects';
 import { formatCommand, formatValue, keyed, parseBoolean, parseCommands, parseNumber, positional, type Arg, type Command } from './syntax';
 
 export type LayerKind = 'raster' | 'vector';
-export type Tool = 'brush' | 'eraser' | 'reference' | 'lasso' | 'pan' | PaintTool;
+export type Tool = 'brush' | 'eraser' | 'lasso' | 'pan' | PaintTool;
 export type ColorSampleSource = 'all' | 'layer';
 export type ReferenceSource = 'upload' | 'openverse' | 'wikimedia';
 
@@ -116,7 +116,7 @@ export function defaultDocument(width = 1920, height = 1080): VisualDocument {
   };
 }
 
-const tools: Tool[] = ['brush', 'eraser', 'reference', 'lasso', 'pan', ...PAINT_TOOLS];
+const tools: Tool[] = ['brush', 'eraser', 'lasso', 'pan', ...PAINT_TOOLS];
 const colorPattern = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 /** Drawing colors may also be the host's ink (`currentColor`). */
 const inkColor = (value: string | undefined) => value === INK ? INK : value && colorPattern.test(value) ? value.toLowerCase() : undefined;

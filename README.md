@@ -38,13 +38,14 @@ The engine stays framework-free. Svelte applications can opt into the shared dra
 ```svelte
 <script lang="ts">
   import { ReferenceIcon, ReferenceTool } from 'visual.editor/keyflow';
+  let tool: { toggle(): void }, visible = $state<boolean>();
 </script>
 
-<button aria-label="reference"><ReferenceIcon /></button>
-<div class="viewport"><canvas></canvas><ReferenceTool {editor} /></div>
+<button aria-label="reference" onclick={() => tool.toggle()}><ReferenceIcon /></button>
+<div class="viewport"><canvas></canvas><ReferenceTool bind:this={tool} bind:visible {editor} /></div>
 ```
 
-`ReferenceTool` provides upload and photo drop, Openverse and Wikimedia Commons search, cropping, multiple references, persisted positioning, wheel/pinch zoom and drag movement. Search selections retain their creator, licence and source link. `EyedropperIcon` is a pipette whose glass shows its `color` prop, so a toolbar button can show the brush color and, while sampling, the color under the pointer. The host must already mount Keyflow and import its stylesheet. Svelte and `@legitminh/keyflow` are optional peers, so importing only the engine never pulls the UI into a static build.
+`ReferenceTool` floats reference photographs over the viewport as panes. Each image pane keeps its aspect, starts with its longer side at 12 grid cells, and can be dragged anywhere and resized by its corner, pinch or wheel; positions and sizes persist. Tapping an image opens its config: size, crop, replace, delete, view source, and the tools to add more. With no images, a small tools pane offers upload (or photo drop) and search; search opens its own pane, a Keyflow `PanesBrowser` of Openverse or Wikimedia Commons results. `toggle()` (and bindable `visible`) shows or hides every pane. Search selections retain their creator, licence and source link. `EyedropperIcon` is a pipette whose glass shows its `color` prop, so a toolbar button can show the brush color and, while sampling, the color under the pointer. The host must already mount Keyflow and import its stylesheet. Svelte and `@legitminh/keyflow` are optional peers, so importing only the engine never pulls the UI into a static build.
 
 ## Develop
 
