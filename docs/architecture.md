@@ -103,6 +103,19 @@ Each paint tool keeps its own size, opacity and color in `state.paints` (`highli
 * `KRITA_BASIC_PACK` is a set of everyday presets (Basic 1–6, Pencil, Ink, Marker, Airbrush, Erasers) whose parameters approximate Krita's defaults.
 * Brush storage belongs to the host. The engine only keeps `reference → Brush` (`editor.addBrush(ref, brush)`) and writes the references to `\image_editor_brushes`.
 
+## Worlds (`src/world`)
+
+A world is an unbounded vector document made of objects, for hosts such as frame.world. It is separate from `VisualEditor` documents and shares their strokes, shapes and input.
+
+* **Records** (`model.ts`): objects, layers and strokes are small immutable records that refer to their parent by id. The world is the root object, and every object is a world of its own; only its placement record says where it sits in its parent. An edit is a list of `put`/`del` operations, which `WorldStore.apply` checks and returns the inverse of, so undo, multiplayer and storage all use the same thing. `sanitizeOp` cleans input from outside.
+* **Precision**: a stroke's points are relative to its own start and stored in steps fitted to the zoom it was drawn at, so drawing works a million units out and inside an object the size of a pixel. Brush sizes are chosen in screen pixels.
+* **`.world` files** (`text.ts`) use the same command syntax as `.visual` files.
+* **Geometry** (`view.ts`): every item lives in a chart, a flat patch around its anchor. `WorldView` maps charts to the screen for the infinite `plane`, the `sphere` (distances from the anchor are true, so nothing stretches at the poles) and `space` (a ground plane with upright objects, view only for now). The records are the same for all three.
+* **Rendering** (`render.ts`): layers keep a grid per power-of-two stroke size, so only what is on the screen and larger than half a pixel is drawn. Constant-width lines are drawn as one canvas line instead of an outline. The finished scene is cached; a stroke in progress is drawn over it.
+* **Paint bucket** (`vector/trace.ts`): the area is found on the picture on the screen, traced into rings and stored as an even-odd filled outline placed under the lines around it.
+
+`visual.editor/world` exports only the parts without a screen, for servers and workers.
+
 ## Input (`src/input`)
 
 `InputController` takes `RawPointer` events, which DOM pointer events, Tauri or native touch can all be converted into, and emits stroke begin, move, end and cancel, plus pan, pinch, undo (two-finger tap) and redo (three-finger tap). It also handles:

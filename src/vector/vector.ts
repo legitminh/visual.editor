@@ -14,6 +14,8 @@ export interface VectorStroke {
   sizePressure: boolean;
   opacity: number;
   pressureGamma: number;
+  /** World strokes may be far smaller than a pixel in their own units: no minimum radius. */
+  fine?: boolean;
 }
 
 let sequence = 0;
@@ -38,6 +40,7 @@ const union = (a: Rect, b: Rect): Rect => {
 };
 
 export function radiusAt(stroke: VectorStroke, pressure: number) {
+  if (stroke.fine) return stroke.size / 2 * (stroke.sizePressure ? stroke.minSize + (1 - stroke.minSize) * Math.pow(Math.max(0, Math.min(1, pressure)), stroke.pressureGamma) : 1);
   const brush = { size: stroke.size, minSize: stroke.minSize, sizePressure: stroke.sizePressure, pressureGamma: stroke.pressureGamma, opacity: 1, flow: 1,
     opacityPressure: false, flowPressure: false } as Brush;
   return dabParams(brush, pressure).radius;

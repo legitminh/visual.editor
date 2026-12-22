@@ -1,0 +1,149 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DEFAULT_ZOOM, emptyWorld, InputController, layerRecord, matchArea, growMask, packOp, parseWorld, ROOT, sanitizeOp, sanitizeRecord, serializeWorld, simplify, SizeGrid, traceMask, WorldEditor, WorldStore, WorldView, betweenPoses, type StrokeRecord, type WorldOp } from '../src/index';
+
+const near = (a: number, b: number, by = 1e-6) => assert.ok(Math.abs(a - b) <= by, `${a} is not near ${b}`);
+function setup() {
+  const store = new WorldStore(), view = new WorldView(), editor = new WorldEditor(store, view);
+  view.resize(800, 600);
+  return { store, view, editor };
+}
+function draw(editor: WorldEditor, points: [number, number][], pressure = 1) {
+  assert.ok(editor.begin(points[0][0], points[0][1], pressure));
+  for (const [x, y] of points.slice(1)) editor.move(x, y, pressure);
+  editor.end();
+}
+const strokes = (store: WorldStore) => store.all().filter((record): record is StrokeRecord => record.kind === 'stroke');
+
+test('drawing is stored relative to its start, sized as it looked, and undone as one step', () => {
+  const { store, view, editor } = setup(), sent: WorldOp[][] = [];
+  editor.onops = (ops) => sent.push(ops);
+  editor.setTools({ tool: 'brush', size: 8, pressure: false });
+  view.pose = { x: 1e6, y: -1e6, zoom: 4096, angle: 0 };
+  draw(editor, [[400, 300], [450, 300], [500, 300], [500, 400]]);
+  const [stroke] = strokes(store);
+  near(stroke.x, 1e6, 1e-3); near(stroke.size, 8 / 4096);
+  assert.deepEqual(stroke.points.slice(0, 3), [0, 0, 1]);
+  near(stroke.points.at(-3)!, 100 / 4096, 1e-4);
+  assert.equal(stroke.points.length, 9, 'straight parts keep only their ends');
+  assert.equal(sent.length, 1);
+  assert.ok(editor.undo()); assert.equal(strokes(store).length, 0);
+  assert.ok(editor.redo()); assert.equal(strokes(store).length, 1);
+  assert.equal(sent.length, 3, 'undo and redo are sent like any edit');
+});
+
+test('objects are worlds: opened, drawn in, moved and deleted with everything inside', () => {
+  const { store, view, editor } = setup();
+  const id = editor.addObject('tree', 400 + DEFAULT_ZOOM * 3, 300)!;
+  near(store.object(id)!.x, 3);
+  editor.patchObject(id, { rotation: Math.PI / 2, scale: 2 });
+  assert.equal(editor.objectAt(400 + DEFAULT_ZOOM * 3.9, 300)?.id, id, 'scaled bounds are hit');
+  assert.equal(editor.objectAt(400, 300), undefined);
+  editor.open(id); view.pose = editor.poseFor(id);
+  const [u, v] = editor.toLocal(id, 400, 300)!; near(u, 0); near(v, 0);
+  const right = editor.toLocal(id, 500, 300)!; assert.ok(right[0] > 0); near(right[1], 0, 1e-6);
+  editor.setTools({ tool: 'line' });
+  draw(editor, [[400, 300], [500, 300]]);
+  assert.equal(store.ownerOf(strokes(store)[0]), id);
+  const inner = editor.addObject('leaf')!;
+  editor.open(inner); assert.ok(editor.close()); assert.equal(editor.active, id); editor.close(); assert.equal(editor.close(), false);
+  assert.ok(editor.grab(id, ...screen(view, 3, 0))); editor.move(...screen(view, 5, 1), 1); editor.end();
+  near(store.object(id)!.x, 5, 1e-6); near(store.object(id)!.y, 1, 1e-6);
+  editor.undo(); near(store.object(id)!.x, 3);
+  const before = serializeWorld(store);
+  editor.remove(id); assert.equal(strokes(store).length, 0); assert.equal(store.object(inner), undefined);
+  editor.undo(); assert.equal(serializeWorld(store), before, 'undoing a delete restores the whole subtree');
+});
+function screen(view: WorldView, x: number, y: number): [number, number] { const p = view.project({ x, y }, 0, 0); return [p.x, p.y]; }
+
+test('operations that do not fit are refused', () => {
+  const store = new WorldStore(), editor = new WorldEditor(store, new WorldView()), a = editor.addObject('a')!;
+  editor.open(a); const b = editor.addObject('b')!;
+  assert.equal(store.apply([{ put: { ...store.object(a)!, parent: b } }]).done.length, 0, 'no cycles');
+  assert.equal(store.apply([{ put: layerRecord('nowhere') }]).done.length, 0);
+  assert.equal(store.apply([{ del: ROOT }]).done.length, 0);
+  assert.equal(sanitizeOp({ del: ROOT }), undefined);
+  assert.equal(sanitizeRecord({ kind: 'stroke', id: 's', parent: 'l', points: [0, NaN, 1] }), undefined);
+  assert.equal(sanitizeRecord({ kind: 'stroke', id: 's', parent: 'l', points: 'f0 0', color: 'url(evil)' })?.kind, 'stroke');
+  assert.equal((sanitizeRecord({ kind: 'stroke', id: 's', parent: 'l', points: 'f0 0', color: 'url(evil)' }) as StrokeRecord).color, '#202733');
+});
+
+test('.world files and packed operations round-trip', () => {
+  const { store, editor } = setup();
+  editor.setTools({ tool: 'brush' });
+  assert.ok(editor.begin(100, 100, 0.2)); for (let i = 1; i < 40; i++) editor.move(100 + i * 5, 100 + Math.sin(i / 3) * 40, 0.2 + i / 60); editor.end();
+  editor.patchObject(ROOT, { name: 'a, "quoted" [world]', geometry: 'sphere', radius: 12, stats: 'rules:\n  luck: 3' });
+  const id = editor.addObject('box = 1')!; editor.patchObject(id, { stats: 'hp: 10', rotation: 0.5 }); editor.addLayer();
+  editor.patchLayer(editor.layer!.id, { opacity: 0.5, locked: true, visible: false });
+  const text = serializeWorld(store), { records, skipped } = parseWorld(text), copy = new WorldStore(records);
+  assert.equal(skipped, 0); assert.equal(serializeWorld(copy), text);
+  assert.equal(copy.root.stats, 'rules:\n  luck: 3');
+  const [a] = strokes(store), [b] = strokes(copy);
+  a.points.forEach((value, i) => near(b.points[i], value, 1 / 64));
+  const sent = sanitizeOp(JSON.parse(JSON.stringify(packOp({ put: a }))));
+  assert.ok(sent && 'put' in sent && sent.put.kind === 'stroke' && sent.put.points.length === a.points.length);
+  assert.throws(() => parseWorld('hello'), /not a world file/);
+});
+
+test('the size grid finds items of any size', () => {
+  const grid = new SizeGrid(), items = new Map<string, { x: number; y: number; width: number; height: number }>();
+  let seed = 7; const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (let i = 0; i < 500; i++) { const size = 10 ** (random() * 5 - 2), box = { x: random() * 200 - 100, y: random() * 200 - 100, width: size, height: size * random() }; items.set(`i${i}`, box); grid.set(`i${i}`, box); }
+  for (let i = 0; i < 100; i++) grid.delete(`i${i}`);
+  const rect = { x: -10, y: 5, width: 20, height: 12 }, found = new Set(grid.query(rect));
+  for (const [id, box] of items) if (box.x < rect.x + rect.width && box.x + box.width > rect.x && box.y < rect.y + rect.height && box.y + box.height > rect.y) assert.equal(found.has(id), Number(id.slice(1)) >= 100, id);
+});
+
+test('the paint bucket traces an area with a hole and refuses an open one', () => {
+  const width = 80, height = 60, data = new Uint8ClampedArray(width * height * 4);
+  const box = (x0: number, y0: number, x1: number, y1: number) => { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (x === x0 || x === x1 || y === y0 || y === y1) data[(y * width + x) * 4 + 3] = 255; };
+  box(10, 10, 60, 50); box(25, 20, 40, 35);
+  const image = { width, height, data }, hit = matchArea(image, 15, 15);
+  assert.equal(hit.open, false); assert.equal(matchArea(image, 2, 2).open, true);
+  const rings = traceMask(hit.mask, width, height);
+  assert.equal(rings.length, 2); assert.ok(rings.every((ring) => ring.length < 12), 'straight sides stay simple');
+  assert.ok(growMask(hit.mask, width, height, 1)[12 * width + 10], 'grows under the line');
+  const { store, view, editor } = setup(); view.resize(width, height); editor.setTools({ tool: 'fill', color: '#ff0000' });
+  assert.equal(editor.fillAt(2, 2, image), 'open'); assert.equal(editor.fillAt(15, 15, image), 'filled');
+  const [fill] = strokes(store);
+  assert.ok(fill.fill && fill.breaks?.length === 1);
+  assert.equal(editor.strokesAt(fill.parent, 15, 15, 0).length, 1); assert.equal(editor.strokesAt(fill.parent, 32, 28, 0).length, 0, 'the hole is not filled');
+});
+
+test('screen and world maps are inverses in every geometry', () => {
+  for (const geometry of ['plane', 'sphere', 'space'] as const) {
+    const view = new WorldView(); view.resize(800, 600); view.setGeometry(geometry, 10);
+    view.pose = { x: 3, y: 4, zoom: 40, angle: 0.4, height: 3, pitch: -0.5 };
+    for (const [sx, sy] of [[400, 300], [470, 380], [250, 420]]) {
+      const at = view.locate(sx, sy)!, back = view.project({ x: at[0], y: at[1] }, 0, 0); near(back.x, sx, 1e-6); near(back.y, sy, 1e-6);
+      const chart = { x: 2.5, y: 4.5 }, p = view.toChart(chart, sx, sy)!, again = view.project(chart, ...p); near(again.x, sx, 1e-6); near(again.y, sy, 1e-6);
+    }
+    const pose = view.pose; near(pose.x, 3); near(pose.y, 4); near(pose.angle, 0.4);
+  }
+});
+
+test('zooming keeps the point under the pointer; a globe rolls all the way round', () => {
+  const view = new WorldView(); view.resize(800, 600);
+  const before = view.locate(100, 50)!; view.zoomBy(7, 100, 50); const after = view.locate(100, 50)!;
+  near(before[0], after[0]); near(before[1], after[1]);
+  view.home(); view.setGeometry('sphere', 10);
+  for (let i = 0; i < 400; i++) view.pan(0, 2 * Math.PI * 10 * view.zoom / 400);
+  near(view.pose.x, 0, 0.05); near(view.pose.y, 0, 0.05);
+  const place = view.matrix({ x: 0.1, y: 0.1 })!, exact = view.project({ x: 0.1, y: 0.1 }, place.reach, 0);
+  near(place.m[0] * place.reach + place.m[4], exact.x, 0.6);
+  const half = betweenPoses({ x: 0, y: 0, zoom: 1, angle: 0 }, { x: 100, y: 0, zoom: 100, angle: 1 }, 1); near(half.x, 100); near(half.zoom, 100);
+});
+
+test('pen-only input pans with the mouse and draws with the pen', () => {
+  let begun = 0, panned = 0;
+  const input = new InputController({ strokeBegin: () => begun++, pan: () => panned++ }, { penOnly: true });
+  const event = { id: 1, x: 0, y: 0, pressure: 0.5, buttons: 1, button: 0, time: 1000 };
+  input.handle({ ...event, kind: 'mouse', phase: 'down' }); input.handle({ ...event, kind: 'mouse', phase: 'move', x: 5 }); input.handle({ ...event, kind: 'mouse', phase: 'up' });
+  assert.deepEqual([begun, panned], [0, 1]);
+  input.handle({ ...event, kind: 'pen', phase: 'down' }); assert.equal(begun, 1);
+});
+
+test('simplify keeps ends and corners', () => {
+  assert.deepEqual(simplify([0, 0, 1, 1, 0.01, 1, 2, 0, 1, 2, 2, 1], 0.1), [0, 0, 1, 2, 0, 1, 2, 2, 1]);
+  assert.equal(new WorldStore(emptyWorld('x')).root.name, 'x');
+});
