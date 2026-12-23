@@ -158,17 +158,19 @@ export function stretchQuad(q: Quad, horizontal: number, vertical: number): Quad
   const matrix = squareToQuad(q), at = (u: number, v: number) => applyMatrix(matrix, 0.5 + (u - 0.5) * horizontal, 0.5 + (v - 0.5) * vertical);
   return [at(0, 0), at(1, 0), at(1, 1), at(0, 1)];
 }
+/** Width and height. */
+type Size = readonly [number, number];
 /**
  * The side of the upright box around a turned rectangle that says how large it is along an axis. That is
  * `own * size + rest`, where `size` is the rectangle's side that is being resized.
  */
-function boxSide([width, height]: Point, degrees: number, axis: TransformAxis) {
+function boxSide([width, height]: Size, degrees: number, axis: TransformAxis) {
   const turn = degrees * Math.PI / 180, cos = Math.abs(Math.cos(turn)), sin = Math.abs(Math.sin(turn)), most = Math.max(cos, sin), least = Math.min(cos, sin);
   if (axis === 'all') return { size: Math.max(width * cos + height * sin, width * sin + height * cos), own: 1, rest: 0 };
   return axis === 'horizontal' ? { size: width, own: most, rest: height * least } : { size: height, own: most, rest: width * least };
 }
 /** The scale nearest to `by` that makes the upright box around a turned rectangle a whole number of units, at least one. */
-export function fitScale(now: Point, degrees: number, axis: TransformAxis, by: number, unit: number) {
+export function fitScale(now: Size, degrees: number, axis: TransformAxis, by: number, unit: number) {
   const { size, own, rest } = boxSide(now, degrees, axis);
   if (!(size > 1e-9)) return by;
   const units = Math.max(1, Math.floor(rest / unit + 1e-6) + (rest > 1e-9 ? 1 : 0), Math.round((own * size * by + rest) / unit));
@@ -179,7 +181,7 @@ export function fitScale(now: Point, degrees: number, axis: TransformAxis, by: n
  * works, and as many steps back undo it. With `unit` the upright box around it becomes a whole number of units;
  * a step is `share` of the size it had at first, `was`, or else one unit.
  */
-export function stepScale(now: Point, degrees: number, axis: TransformAxis, steps: number, unit?: number, was?: Point, share = SIZE_STEP) {
+export function stepScale(now: Size, degrees: number, axis: TransformAxis, steps: number, unit?: number, was?: Size, share = SIZE_STEP) {
   if (!steps) return 1;
   const { size, own, rest } = boxSide(now, degrees, axis);
   if (!(size > 1e-9)) return 1;
