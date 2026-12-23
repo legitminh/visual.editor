@@ -684,3 +684,13 @@ test('the transform tool turns in steps and scales along the selection\'s own di
   for (let i = 0; i < 40; i++) q = growQuad(from, q, 'all', false);
   assert.ok(size(q)[0] > 0 && size(q)[1] > 0, 'it never vanishes');
 });
+
+test('content that fills the canvas is inside it again after turning there and back', async () => {
+  const { turnQuad } = await import('../src/index');
+  const editor = VisualEditor.create('t', 397, 203), surface = editor.activeLayer!.raster!;
+  surface.write(0, 0, { width: 397, height: 203, data: new Uint8ClampedArray(397 * 203 * 4).fill(255) });
+  assert.ok(editor.beginTransformSession());
+  editor.setTransformQuad(turnQuad(editor.transform!.quad, 45)); assert.equal(editor.transformOutsideCanvas(), true);
+  for (const angle of [90, 135, 45, 0]) editor.setTransformQuad(turnQuad(editor.transform!.quad, angle));
+  assert.equal(editor.transformOutsideCanvas(), false);
+});
