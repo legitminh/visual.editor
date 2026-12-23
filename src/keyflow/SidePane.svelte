@@ -4,7 +4,7 @@
    * It keeps the rule of every sub pane: an exit on top, and one after the content if and only if the pane scrolls.
    * The host gives it its place and size through `class`.
    */
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { Button, pane_scrolls } from '@legitminh/keyflow';
 
   let { label, onback, class: className = '', children }: { label: string; onback: () => void; class?: string; children: Snippet } = $props();
@@ -12,9 +12,11 @@
   $effect(() => {
     if (!panel || !world) return;
     const box = panel, content = world, look = () => { scrolls = pane_scrolls(box, content, repeated); };
-    const sizes = new ResizeObserver(look);
-    sizes.observe(box); sizes.observe(content);
-    return () => sizes.disconnect();
+    let frame = 0;
+    // On the next frame: the exit changes the size that is being reported.
+    const sizes = new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(look); });
+    sizes.observe(box); sizes.observe(content); untrack(look);
+    return () => { sizes.disconnect(); cancelAnimationFrame(frame); };
   });
 </script>
 
