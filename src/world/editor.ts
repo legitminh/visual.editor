@@ -96,13 +96,13 @@ export class WorldEditor {
   /** Screen pixels per unit inside an object. */
   pixelsPerUnit(object = this.active) { const frame = this.frameOf(object); return this.view.zoom * (frame ? matScale(frame.m) : 1); }
   /**
-   * The space between grid lines in the open object: one unit at the normal zoom, and ten times more or less whenever
-   * lines would be closer than 24 px or a finer grid would fit. Given as a power of ten.
+   * The space between grid lines: one unit in the world, and a tenth inside an object, which is one unit across.
+   * It belongs to the place and never depends on the zoom.
    */
-  get gridPower() { return Math.ceil(Math.log10(24 / this.pixelsPerUnit()) - 1e-9) || 0; }
+  get gridGap() { return this.active === ROOT ? 1 : 0.1; }
   /** The grid intersection nearest to a point of the open object. The grid starts at its center. */
   snapped([x, y]: readonly [number, number]): [number, number] {
-    const power = this.gridPower, by = 10 ** Math.abs(power), to = (value: number) => (power < 0 ? Math.round(value * by) / by : Math.round(value / by) * by) + 0;
+    const lines = Math.round(1 / this.gridGap), to = (value: number) => Math.round(value * lines) / lines + 0;
     return [to(x), to(y)];
   }
   /** A screen point relative to an anchor in the open object. */

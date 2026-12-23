@@ -257,9 +257,12 @@ export class WorldRenderer {
   }
   private grid(context: Canvas2D) {
     const { view } = this, line = (points: { x: number; y: number; visible: boolean }[]) => { let on = false; for (const p of points) { if (!p.visible) { on = false; continue; } if (on) context.lineTo(p.x, p.y); else context.moveTo(p.x, p.y); on = true; } };
-    context.beginPath(); context.globalAlpha = 0.08;
+    // The lines stay where they are at any zoom; from far away, where they would run together, they fade out.
+    const apart = this.editor.gridGap * this.editor.pixelsPerUnit(), shown = view.geometry === 'space' ? 2 - (view.pose.height ?? 2) / 30 : (apart - 3) / 9;
+    if (shown <= 0) return;
+    context.beginPath(); context.globalAlpha = 0.08 * Math.min(1, shown);
     // The grid belongs to the open object and starts at its center.
-    const { editor } = this, frame = view.geometry === 'space' ? undefined : editor.frameOf(editor.active), power = editor.gridPower, gap = 10 ** power;
+    const { editor } = this, frame = view.geometry === 'space' ? undefined : editor.frameOf(editor.active), gap = editor.gridGap;
     const each = (from: number, to: number, draw: (at: number) => void) => { for (let i = Math.ceil(from / gap); i <= Math.floor(to / gap); i++) draw(i * gap); };
     if (view.geometry === 'plane') {
       const rect = this.visibleRect(frame)!, { m: base } = view.matrix(frame?.chart ?? { x: 0, y: 0 })!, m = frame ? mulMat(base, frame.m) : base;
@@ -285,9 +288,9 @@ export class WorldRenderer {
         each(top, bottom, (v) => across(x - wide, x + wide, (u) => point(u, v)));
       }
     } else {
-      const { x, y, height = 2 } = view.pose, wide = 10 ** Math.max(0, Math.ceil(Math.log10(height / 4))), cx = Math.round(x / wide), cy = Math.round(y / wide);
-      const points = (at: (t: number) => [number, number]) => Array.from({ length: 41 }, (_, i) => view.look(...at((i - 20) * wide * 1.5), 0));
-      for (let i = -30; i <= 30; i++) { line(points((t) => [(cx + i) * wide, cy * wide + t])); line(points((t) => [cx * wide + t, (cy + i) * wide])); }
+      const { x, y, height = 2 } = view.pose, reach = Math.min(150, Math.max(30, Math.ceil(height * 8))), cx = Math.round(x), cy = Math.round(y);
+      const points = (at: (t: number) => [number, number]) => Array.from({ length: 41 }, (_, i) => view.look(...at((i - 20) / 20 * reach), 0));
+      for (let i = -reach; i <= reach; i++) { line(points((t) => [cx + i, cy + t])); line(points((t) => [cx + t, cy + i])); }
     }
     context.stroke();
     const origin = view.geometry === 'space' ? view.look(0, 0, 0) : view.project({ x: 0, y: 0 }, 0, 0);
