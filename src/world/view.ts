@@ -13,8 +13,12 @@ export function invertMat(m: Mat): Mat {
 }
 export const matScale = (m: Mat) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
 /** Turn and scale of an object, without its position. */
-export const scaleMat = (o: Pick<ObjectRecord, 'scale'>): Mat => [o.scale, 0, 0, o.scale, 0, 0];
-export const placementMat = (o: Pick<ObjectRecord, 'x' | 'y' | 'scale'>): Mat => [o.scale, 0, 0, o.scale, o.x, o.y];
+export function scaleMat({ scale, angle }: Pick<ObjectRecord, 'scale' | 'angle'>): Mat {
+  if (!angle) return [scale, 0, 0, scale, 0, 0];
+  const turn = angle * Math.PI / 180, cos = Math.cos(turn) * scale, sin = Math.sin(turn) * scale;
+  return [cos, sin, -sin, cos, 0, 0];
+}
+export function placementMat(o: Pick<ObjectRecord, 'x' | 'y' | 'scale' | 'angle'>): Mat { const [a, b, c, d] = scaleMat(o); return [a, b, c, d, o.x, o.y]; }
 
 const cross = (a: Vec, b: Vec): Vec => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
