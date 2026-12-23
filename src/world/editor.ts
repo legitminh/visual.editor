@@ -3,7 +3,7 @@ import { growMask, matchArea, simplify, traceMask } from '../vector/trace';
 import { hitsStroke } from '../vector/vector';
 import { lineEnd, shapePoints, type ShapeKind } from '../vector/shapes';
 import { layerRecord, MAX_POINTS, newId, ROOT, type LayerRecord, type ObjectRecord, type StrokeRecord, type WorldGeometry, type WorldOp } from './model';
-import { fillContains, WorldStore } from './store';
+import { fillContains, UNIT, WorldStore } from './store';
 import { applyMat, invertMat, matScale, mulMat, placementMat, spinMat, type Chart, type Mat, type Pose, type WorldView } from './view';
 
 export type WorldTool = 'select' | 'brush' | 'highlighter' | 'eraser' | 'line' | 'shape' | 'fill' | 'eyedropper';
@@ -93,8 +93,8 @@ export class WorldEditor {
     return at && [at[0] - anchor.x, at[1] - anchor.y];
   }
   /** The camera that shows an object upright and filling most of the screen. */
-  poseFor(object: string, margin = 0.7): Pose {
-    const path = this.store.pathOf(object), box = this.store.bounds(object), pose = this.view.pose;
+  poseFor(object: string, margin = 0.7, box = this.store.bounds(object)): Pose {
+    const path = this.store.pathOf(object), pose = this.view.pose;
     if (path.length < 2) {
       const zoom = Math.min(this.view.width / box.width, this.view.height / box.height) * margin;
       return this.view.geometry === 'plane' ? { ...pose, x: box.x + box.width / 2, y: box.y + box.height / 2, angle: 0, zoom: Math.min(zoom, 1024) } : { ...pose, x: 0, y: 0, angle: 0, zoom: Math.min(this.view.width, this.view.height) * 0.42 / this.view.radius };
@@ -103,6 +103,17 @@ export class WorldEditor {
     if (this.view.geometry === 'space') return { ...pose, x: chart.x + u, y: chart.y + size * 1.4 + 0.5, height: Math.max(0.2, chart.stand! - v), pitch: 0, angle: 0 };
     const zoom = Math.min(this.view.width / box.width, this.view.height / box.height) * margin / scale;
     return { x: chart.x + u, y: chart.y + v, zoom, angle: -Math.atan2(m[1], m[0]) };
+  }
+
+  /**
+   * The camera over an object's own center: the point its place in its parent refers to, and that it scales and turns
+   * around. For the root that is the world's origin.
+   */
+  centerPose(object: string): Pose {
+    if (this.store.pathOf(object).length > 1) return this.poseFor(object, 0.7, UNIT);
+    const now = this.view.pose; this.view.home();
+    const pose = this.view.pose; this.view.pose = now;
+    return pose;
   }
 
   // ---------------------------------------------------------------- edits and history

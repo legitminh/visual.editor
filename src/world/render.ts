@@ -276,7 +276,17 @@ export class WorldRenderer {
       context.globalAlpha = alpha; context.beginPath(); box.corners.forEach((corner, i) => i ? context.lineTo(corner.x, corner.y) : context.moveTo(corner.x, corner.y)); context.closePath(); context.stroke();
     };
     if (open) outline(editor.active, open, 0.6, true);
-    for (const child of store.objectsOf(editor.active)) if (child.id === options.hover || options.outlines) outline(child.id, this.childFrame(child, open), child.id === options.hover ? 0.9 : 0.35);
+    // An object's center, marked like the world's origin.
+    const center = (frame: Frame, alpha: number) => {
+      const at = view.project(frame.chart, frame.m[4], frame.m[5]);
+      if (!at.visible) return;
+      context.setLineDash([]); context.globalAlpha = alpha; context.beginPath(); context.moveTo(at.x - 8, at.y); context.lineTo(at.x + 8, at.y); context.moveTo(at.x, at.y - 8); context.lineTo(at.x, at.y + 8); context.stroke(); context.setLineDash([6, 5]);
+    };
+    if (open) center(open, 0.6);
+    for (const child of store.objectsOf(editor.active)) if (child.id === options.hover || options.outlines) {
+      const frame = this.childFrame(child, open), alpha = child.id === options.hover ? 0.9 : 0.35;
+      outline(child.id, frame, alpha); center(frame, alpha);
+    }
     context.setLineDash([]);
     context.font = '600 13px system-ui, sans-serif'; context.textBaseline = 'middle';
     for (const peer of options.peers) {

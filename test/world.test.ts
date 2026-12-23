@@ -147,3 +147,14 @@ test('simplify keeps ends and corners', () => {
   assert.deepEqual(simplify([0, 0, 1, 1, 0.01, 1, 2, 0, 1, 2, 2, 1], 0.1), [0, 0, 1, 2, 0, 1, 2, 2, 1]);
   assert.equal(new WorldStore(emptyWorld('x')).root.name, 'x');
 });
+
+test('an object is placed, scaled and turned by its own center, wherever its drawing is', () => {
+  const { store, view, editor } = setup(), id = editor.addObject('off center')!, layer = store.layersOf(id)[0].id, parent = store.object(id)!.parent!;
+  store.apply([{ put: { kind: 'stroke', id: 'far', parent: layer, order: 1, x: 5, y: 2, step: 0.1, color: '#000000', size: 1, opacity: 1, points: [0, 0, 1, 10, 0, 1] } as unknown as StrokeRecord }]);
+  assert.ok(store.bounds(id).x + store.bounds(id).width > 5, 'its drawing is off to the side');
+  editor.patchObject(id, { x: 3, y: -1 });
+  const center = () => { const [sx, sy] = screen(view, 3, -1), at = editor.toLocal(id, sx, sy)!; near(at[0], 0); near(at[1], 0); };
+  center(); editor.patchObject(id, { scale: 2.5, rotation: 1 }); center();
+  view.pose = editor.centerPose(id); { const at = editor.toLocal(id, 400, 300)!; near(at[0], 0); near(at[1], 0); } near(view.pose.x, 3); near(view.pose.y, -1);
+  const before = view.pose, origin = editor.centerPose(parent); assert.deepEqual(view.pose, before, 'looking up a camera does not move it'); near(origin.x, 0); near(origin.y, 0);
+});
