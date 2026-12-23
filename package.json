@@ -7,6 +7,7 @@
   "sideEffects": false,
   "exports": {
     ".": { "types": "./src/index.ts", "default": "./src/index.ts" },
+    "./world": { "types": "./src/world/index.ts", "default": "./src/world/index.ts" },
     "./keyflow": { "types": "./src/keyflow/index.ts", "svelte": "./src/keyflow/index.ts", "default": "./src/keyflow/index.ts" }
   },
   "files": ["src"],

@@ -17,3 +17,7 @@ export * from './transform/homography';
 export * from './editor';
 export * from './render/blend';
 export * from './render/canvas2d';
+export * from './vector/trace';
+export * from './world/index';
+export * from './world/editor';
+export * from './world/render';

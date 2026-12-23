@@ -14,6 +14,8 @@ export interface VectorStroke {
   sizePressure: boolean;
   opacity: number;
   pressureGamma: number;
+  /** World strokes may be far smaller than a pixel in their own units: no minimum radius. */
+  fine?: boolean;
 }
 
 let sequence = 0;
@@ -38,6 +40,7 @@ const union = (a: Rect, b: Rect): Rect => {
 };
 
 export function radiusAt(stroke: VectorStroke, pressure: number) {
+  if (stroke.fine) return stroke.size / 2 * (stroke.sizePressure ? stroke.minSize + (1 - stroke.minSize) * Math.pow(Math.max(0, Math.min(1, pressure)), stroke.pressureGamma) : 1);
   const brush = { size: stroke.size, minSize: stroke.minSize, sizePressure: stroke.sizePressure, pressureGamma: stroke.pressureGamma, opacity: 1, flow: 1,
     opacityPressure: false, flowPressure: false } as Brush;
   return dabParams(brush, pressure).radius;
@@ -122,13 +125,15 @@ export function simplifyStroke(stroke: VectorStroke, compression = DEFAULT_COMPR
  */
 export interface Outline { circles: [number, number, number][]; quads: number[][] }
 export function strokeOutline(stroke: VectorStroke): Outline {
-  const circles: [number, number, number][] = [], quads: number[][] = [];
-  const p = stroke.points;
-  for (let i = 0; i < p.length; i += 3) {
-    const r = radiusAt(stroke, p[i + 2]);
-    circles.push([p[i], p[i + 1], r]);
-    if (i === 0) continue;
-    const [ax, ay, ar] = circles[circles.length - 2], bx = p[i], by = p[i + 1], br = r;
+  const circles: [number, number, number][] = [], p = stroke.points;
+  for (let i = 0; i < p.length; i += 3) circles.push([p[i], p[i + 1], radiusAt(stroke, p[i + 2])]);
+  return outlineOf(circles);
+}
+/** The outline of a line through circles of any size. */
+export function outlineOf(circles: [number, number, number][]): Outline {
+  const quads: number[][] = [];
+  for (let i = 1; i < circles.length; i++) {
+    const [ax, ay, ar] = circles[i - 1], [bx, by, br] = circles[i];
     const dx = bx - ax, dy = by - ay, length = Math.hypot(dx, dy);
     if (length <= Math.abs(ar - br)) continue; // one circle contains the other
     // External tangents between two circles.

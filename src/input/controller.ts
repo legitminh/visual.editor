@@ -36,6 +36,8 @@ export interface InputHandlers {
 export interface InputOptions {
   /** Only pens draw; one finger pans instead. */
   stylusOnly: boolean;
+  /** Only pens draw, and that includes the mouse: its left button pans instead. Implies `stylusOnly`. */
+  penOnly: boolean;
   /** Force mouse/touch panning (pan tool, held space bar). Physical pens always draw. */
   panMode: boolean;
   /** 0..1 exponential smoothing for stroke positions. */
@@ -49,7 +51,7 @@ export interface InputOptions {
 }
 
 export class InputController {
-  options: InputOptions = { stylusOnly: false, panMode: false, smoothing: 0, palmMs: 500, tapMs: 300, tapSlop: 10, taps: true };
+  options: InputOptions = { stylusOnly: false, penOnly: false, panMode: false, smoothing: 0, palmMs: 500, tapMs: 300, tapSlop: 10, taps: true };
   private stroke?: { id: number; kind: PointerKind; x: number; y: number; pressure: number; rawX: number; rawY: number; rawPressure: number };
   private panPointer?: { id: number; x: number; y: number };
   private touches = new Map<number, { x: number; y: number; startX: number; startY: number }>();
@@ -104,7 +106,7 @@ export class InputController {
       if (event.kind === 'pen' && this.stroke?.kind === 'touch') this.interrupt(false);
       // A new contact while a stroke is still open (its release was lost) finishes that stroke first.
       if (this.stroke) this.interrupt();
-      if (middle || (this.options.panMode && event.kind !== 'pen')) { this.panPointer = { id: event.id, x: event.x, y: event.y }; return; }
+      if (middle || ((this.options.panMode || this.options.penOnly) && event.kind !== 'pen')) { this.panPointer = { id: event.id, x: event.x, y: event.y }; return; }
       if (event.button !== undefined && event.button > 2) return;
       const pressure = this.normalisedPressure(event);
       this.stroke = { id: event.id, kind: event.kind, x: event.x, y: event.y, rawX: event.x, rawY: event.y, pressure, rawPressure: pressure };
@@ -143,7 +145,7 @@ export class InputController {
         this.handlers.pinch?.('begin', 1, (a.x + b.x) / 2, (a.y + b.y) / 2);
         return;
       }
-      if (this.touches.size === 1 && !this.options.stylusOnly && !this.options.panMode) {
+      if (this.touches.size === 1 && !this.options.stylusOnly && !this.options.penOnly && !this.options.panMode) {
         this.stroke = { id: event.id, kind: 'touch', x: event.x, y: event.y, rawX: event.x, rawY: event.y, pressure: 1, rawPressure: 1 };
         this.handlers.strokeBegin?.({ x: event.x, y: event.y, pressure: 1, time: now, kind: 'touch' });
       }
