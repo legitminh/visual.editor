@@ -669,20 +669,48 @@ test('highlighter, line and shape draw fixed-width strokes on raster and vector 
 });
 
 test('the transform tool turns in steps and scales along the selection\'s own directions', async () => {
-  const { nextAngle, wrapAngle, growQuad, rotateQuad, rectQuad, quadAngle, turnQuad } = await import('../src/index');
-  assert.deepEqual([nextAngle(0, 1), nextAngle(10, 1), nextAngle(10, -1), nextAngle(180, 1), nextAngle(-135, -1)], [45, 45, 0, -135, 180]);
-  assert.deepEqual([nextAngle(10, 1, false), nextAngle(180, 1, false), wrapAngle(-180), wrapAngle(725)], [11, -179, 180, 5]);
+  const { nextAngle, wrapAngle, growQuad, nudgeQuad, rotateQuad, rectQuad, quadAngle, turnQuad } = await import('../src/index');
+  assert.deepEqual([nextAngle(0, 1), nextAngle(10, 1), nextAngle(10, -1), nextAngle(180, 1), nextAngle(-135, -1), nextAngle(0, 3)], [45, 45, 0, -135, 180, 135]);
+  assert.deepEqual([nextAngle(10, 1, false), nextAngle(10, .25, false), nextAngle(180, 1, false), wrapAngle(-180), wrapAngle(725)], [11, 10.25, -179, 180, 5]);
   const from = { x: 0, y: 0, width: 100, height: 40 }, close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6, `${a} is ${b}`);
-  const size = (q: import('../src/index').Quad) => [Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1])];
+  type Quad = import('../src/index').Quad;
+  const size = (q: Quad) => [Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1])];
+  const upright = (q: Quad) => [0, 1].map((side) => Math.max(...q.map((p) => p[side])) - Math.min(...q.map((p) => p[side]))), whole = (value: number) => close(value, Math.round(value));
   const turned = rotateQuad(rectQuad(from), Math.PI / 2);
   close(quadAngle(turned), 90); close(quadAngle(turnQuad(turned, -45)), -45); close(size(turnQuad(turned, -45))[0], 100);
-  // Every step is a tenth of the size at the start, also after others, and there and back is where it was.
-  let q = growQuad(from, turned, 'horizontal', true); close(size(q)[0], 110); close(size(q)[1], 40);
-  q = growQuad(from, q, 'horizontal', true); close(size(q)[0], 120);
-  q = growQuad(from, q, 'vertical', false); close(size(q)[1], 36);
-  q = growQuad(from, growQuad(from, q, 'all', true), 'all', false); close(size(q)[0], 120); close(size(q)[1], 36);
-  for (let i = 0; i < 40; i++) q = growQuad(from, q, 'all', false);
-  assert.ok(size(q)[0] > 0 && size(q)[1] > 0, 'it never vanishes');
+  // Snapped, every step is a tenth of the size at the start, also after others, and there and back is where it was.
+  let q = growQuad(from, turned, 'horizontal', 1); close(size(q)[0], 110); close(size(q)[1], 40);
+  q = growQuad(from, q, 'horizontal', 1); close(size(q)[0], 120);
+  q = growQuad(from, q, 'vertical', -1); close(size(q)[1], 36);
+  for (let i = 0; i < 60; i++) q = growQuad(from, q, 'all', -1);
+  assert.ok(size(q)[0] >= 1 && size(q)[1] > 0, 'it never vanishes');
+  // However it is turned, the box around it is a whole number of pixels, and proportions stay with 'all'.
+  for (const angle of [0, 17, 45, 90, 120, -77]) for (const axis of ['all', 'horizontal', 'vertical'] as const) for (const steps of [1, 2, -1, -3]) {
+    const start = turnQuad(rectQuad(from), angle), next = growQuad(from, start, axis, steps), box = upright(next), flat = Math.abs(Math.cos(angle * Math.PI / 180)) >= Math.SQRT1_2 - 1e-9;
+    whole(axis === 'all' ? Math.max(...box) : box[(axis === 'horizontal') === flat ? 0 : 1]); close(quadAngle(next), quadAngle(start));
+    const [w, h] = size(next); assert.ok(steps > 0 ? w * h > 4000 : w * h < 4000, `${angle} ${axis} ${steps}`);
+    if (axis === 'all') close(w / h, 2.5); else close(axis === 'horizontal' ? h : w, axis === 'horizontal' ? 40 : 100);
+  }
+  // Without snapping it is smooth: parts of a step add up, and as many back undo them.
+  q = rectQuad(from); for (let i = 0; i < 10; i++) q = growQuad(from, q, 'all', .1, false); close(size(q)[0], 110);
+  close(size(growQuad(from, q, 'all', -1, false))[0], 100);
+  for (let i = 0; i < 200; i++) q = growQuad(from, q, 'all', -1, false);
+  assert.ok(size(q)[0] >= 1, 'nor does it here');
+  // Moves go to whole pixels, or freely.
+  q = nudgeQuad(turnQuad(rectQuad(from), 30), 1, 0); whole(Math.min(...q.map((p) => p[0]))); close(quadAngle(q), 30);
+  assert.deepEqual(nudgeQuad(rectQuad(from), .25, -.5, false)[0], [.25, -.5]);
+});
+
+test('⌘ switches snapping when it is tapped alone, and inverts it while it is held', async () => {
+  const { SnapKey } = await import('../src/keyflow/snap-key');
+  const seen: string[] = [], key = new SnapKey({ hold: (held) => seen.push(held ? 'held' : 'free'), toggle: () => seen.push('switch') }, 30), took = () => seen.splice(0).join(' ');
+  key.down(); key.up(); assert.equal(took(), 'held free switch');
+  key.down(); key.up(true); assert.equal(took(), 'held free');
+  key.down(); await new Promise((done) => setTimeout(done, 50)); key.up(); assert.equal(took(), 'held free');
+  // Another key makes it a shortcut.
+  const page = new EventTarget(), stop = key.watch(page as Window); (globalThis as { KeyboardEvent?: unknown }).KeyboardEvent ??= class extends Event { key = 'z'; };
+  key.down(); page.dispatchEvent(new Event('keydown')); key.up(); assert.equal(took(), 'held free');
+  stop(); key.down(); page.dispatchEvent(new Event('keydown')); key.up(); assert.equal(took(), 'held free switch');
 });
 
 test('content that fills the canvas is inside it again after turning there and back', async () => {
