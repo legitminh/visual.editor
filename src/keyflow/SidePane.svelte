@@ -1,0 +1,34 @@
+<script lang="ts">
+  /**
+   * A pane beside the canvas (settings, layers), which leaves the toolbar and the canvas in use while it is open.
+   * It keeps the rule of every sub pane: an exit on top, and one after the content if and only if the pane scrolls.
+   * The host gives it its place and size through `class`.
+   */
+  import type { Snippet } from 'svelte';
+  import { Button, pane_scrolls } from '@legitminh/keyflow';
+
+  let { label, onback, class: className = '', children }: { label: string; onback: () => void; class?: string; children: Snippet } = $props();
+  let panel = $state<HTMLElement>(), world = $state<HTMLElement>(), repeated = $state<HTMLElement>(), scrolls = $state(false);
+  $effect(() => {
+    if (!panel || !world) return;
+    const box = panel, content = world, look = () => { scrolls = pane_scrolls(box, content, repeated); };
+    const sizes = new ResizeObserver(look);
+    sizes.observe(box); sizes.observe(content);
+    return () => sizes.disconnect();
+  });
+</script>
+
+<aside class={className} aria-label={label} bind:this={panel}>
+  <div class="side-pane-world" bind:this={world}>
+    <div class="side-pane-back"><Button on_close={onback}>back</Button></div>
+    {@render children()}
+    {#if scrolls}<div class="side-pane-back" bind:this={repeated}><Button on_close={onback}>back</Button></div>{/if}
+  </div>
+</aside>
+
+<style>
+  aside { box-sizing: border-box; overflow: auto; overscroll-behavior: contain; }
+  /* No margin of the content gets out of its height. */
+  .side-pane-world { display: flow-root; position: relative; }
+  .side-pane-back { width: fit-content; }
+</style>
