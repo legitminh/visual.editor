@@ -1,4 +1,5 @@
 import type { VectorStroke } from '../vector/vector';
+import { tipOf, type StrokeTip } from './tip';
 
 /**
  * A world is a tree of objects. The world itself is the root object, and every object is a world of its own: it has
@@ -43,6 +44,8 @@ export interface StrokeRecord extends VectorStroke {
   x: number; y: number;
   /** Points are whole multiples of this. */
   step: number;
+  /** The brush's tip; solid and round when missing. */
+  tip?: StrokeTip;
   /** A filled area: rings of points, even-odd. */
   fill?: boolean;
   /** Point indices where each ring after the first starts. */
@@ -138,13 +141,13 @@ export function sanitizeRecord(input: unknown): WorldRecord | undefined {
   const points = typeof raw.points === 'string' ? unpackPoints(raw.points, step)
     : Array.isArray(raw.points) && raw.points.length >= 3 && raw.points.length % 3 === 0 && raw.points.length <= MAX_POINTS * 3 && raw.points.every((value) => Number.isFinite(value)) ? raw.points as number[] : undefined;
   if (!points || points.some((value) => Math.abs(value) > LIMIT)) return undefined;
-  const count = points.length / 3;
+  const count = points.length / 3, tip = raw.fill === true ? undefined : tipOf(raw.tip);
   const breaks = Array.isArray(raw.breaks) ? raw.breaks.filter((value, index, all) => Number.isInteger(value) && value > 0 && value < count && (!index || value > all[index - 1])) as number[] : [];
   return {
     kind: 'stroke', id, parent: raw.parent, order, x: number(raw.x, 0), y: number(raw.y, 0), step, points,
     color: typeof raw.color === 'string' && colorPattern.test(raw.color) ? raw.color : '#202733',
     size: number(raw.size, 1, 0, 1e6), minSize: number(raw.minSize, 0, 0, 1), sizePressure: raw.sizePressure === true, opacity: number(raw.opacity, 1, 0, 1),
-    pressureGamma: number(raw.pressureGamma, 1, 0.1, 10), fine: true, ...(raw.fill === true ? { fill: true } : {}), ...(breaks.length ? { breaks } : {})
+    pressureGamma: number(raw.pressureGamma, 1, 0.1, 10), fine: true, ...(tip ? { tip } : {}), ...(raw.fill === true ? { fill: true } : {}), ...(breaks.length ? { breaks } : {})
   };
 }
 export function sanitizeOp(input: unknown): WorldOp | undefined {

@@ -1,6 +1,7 @@
 import { formatValue, keyed, parseBoolean, parseCommands, parseNumber, positional, type Command } from '../document/syntax';
 import { newId, packPoints, ROOT, rootRecord, sanitizeRecord, type StrokeRecord, type WorldRecord } from './model';
 import type { WorldStore } from './store';
+import { parseTip, tipText } from './tip';
 
 /**
  * `.world` files: the engine's plain-text command syntax, nested like the world itself. Later lines are drawn on top.
@@ -20,7 +21,7 @@ const args = (id: string, fields: Field[], flags: string[] = []) =>
 
 function strokeText(stroke: StrokeRecord, pad: string) {
   return `${pad}\\world_stroke[${args(stroke.id, [['x', stroke.x], ['y', stroke.y], ['color', stroke.color], ['size', !stroke.fill && stroke.size], ['opacity', stroke.opacity !== 1 && stroke.opacity],
-    ['min', stroke.sizePressure && stroke.minSize], ['gamma', stroke.pressureGamma !== 1 && stroke.pressureGamma], ['breaks', stroke.breaks?.join(' ')], ['step', stroke.step], ['points', packPoints(stroke)]], stroke.fill ? ['fill'] : [])}]`;
+    ['min', stroke.sizePressure && stroke.minSize], ['gamma', stroke.pressureGamma !== 1 && stroke.pressureGamma], ['tip', stroke.tip && tipText(stroke.tip)], ['breaks', stroke.breaks?.join(' ')], ['step', stroke.step], ['points', packPoints(stroke)]], stroke.fill ? ['fill'] : [])}]`;
 }
 
 export function serializeWorld(store: WorldStore) {
@@ -58,7 +59,7 @@ export function parseWorld(text: string): { records: WorldRecord[]; skipped: num
     const value = (key: string, fallback: number) => parseNumber(o[key], fallback), stats = o.stats?.replace(/\\n/g, '\n');
     if (command.name === 'world_stroke' && inLayer) {
       add({ kind: 'stroke', id, parent, x: value('x', 0), y: value('y', 0), color: o.color, size: value('size', flag('fill') ? 0 : 1), opacity: value('opacity', 1), minSize: value('min', 0), sizePressure: o.min !== undefined,
-        pressureGamma: value('gamma', 1), step: value('step', 1 / 64), points: o.points, fill: flag('fill'), breaks: o.breaks?.split(' ').map(Number) });
+        pressureGamma: value('gamma', 1), tip: parseTip(o.tip), step: value('step', 1 / 64), points: o.points, fill: flag('fill'), breaks: o.breaks?.split(' ').map(Number) });
       return;
     }
     const layer = command.name === 'world_layer';

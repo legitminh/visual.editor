@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_ZOOM, emptyWorld, InputController, layerRecord, matchArea, growMask, packOp, parseWorld, ROOT, sanitizeOp, sanitizeRecord, serializeWorld, simplify, SizeGrid, traceMask, WorldEditor, WorldStore, WorldView, betweenPoses, type StrokeRecord, type WorldOp } from '../src/index';
+import { KRITA_BASIC_PACK, packRecord, pointInPolygon, radiusAt, RasterStroke, TiledSurface, tipLevels, tipOf, DEFAULT_ZOOM, emptyWorld, InputController, layerRecord, matchArea, growMask, packOp, parseWorld, ROOT, sanitizeOp, sanitizeRecord, serializeWorld, simplify, SizeGrid, traceMask, WorldEditor, WorldStore, WorldView, betweenPoses, type StrokeRecord, type WorldOp } from '../src/index';
 
 const near = (a: number, b: number, by = 1e-6) => assert.ok(Math.abs(a - b) <= by, `${a} is not near ${b}`);
 function setup() {
@@ -217,4 +217,31 @@ test('objects belong to a layer of their parent, above its strokes and below the
   // Without its layer an object is on top; a new parent means one of its layers.
   editor.remove(sky); assert.equal(store.layerFor(store.object(b)!)!.id, ground); assert.equal(shown().length, 3);
   assert.ok(editor.reparent(b, a)); assert.equal(store.object(b)!.layer, store.layersOf(a)[0].id);
+});
+
+test('brush kinds: a stroke keeps its tip, and its outlines match the dabs of the raster brush', () => {
+  const { store, editor } = setup(), kinds = KRITA_BASIC_PACK.filter((brush) => !brush.eraser);
+  for (const brush of kinds) {
+    editor.setTools({ tool: 'brush', brush, size: 40, opacity: 1 }); editor.begin(100, 100, 0.6); editor.move(200, 100, 0.6); editor.end();
+    const stroke = strokes(store).at(-1)!; assert.deepEqual(stroke.tip, tipOf(brush), brush.name); assert.deepEqual(sanitizeRecord(JSON.parse(JSON.stringify(packRecord(stroke)))), stroke);
+    if (!stroke.tip) continue;
+    // Across the middle of a straight stroke, compared with dabs at the same pressure.
+    const size = 40, surface = new TiledSurface(), raster = new RasterStroke(surface, { ...brush, opacity: 1 }, '#000000', false, size);
+    raster.add({ x: 40, y: 100, pressure: 0.6 }); raster.add({ x: 260, y: 100, pressure: 0.6 }); raster.finish();
+    const radius = radiusAt({ ...stroke, size }, 0.6), levels = tipLevels(stroke.tip, stroke.pressureGamma, [[40, 100, radius, 0.6, 260, 100, radius, 0.6]], 48);
+    for (let i = 1; i < levels.length; i++) assert.ok(levels[i].coverage > levels[i - 1].coverage);
+    for (let y = 80; y < 120; y++) {
+      const inside = levels.filter(({ outlines }) => outlines.some(({ circles, quads }) => quads.some((quad) => pointInPolygon(150.5, y + 0.5, [[quad[0], quad[1]], [quad[2], quad[3]], [quad[4], quad[5]], [quad[6], quad[7]]])) || circles.some(([cx, cy, r]) => brush.ratio === 1 && Math.hypot(150.5 - cx, y + 0.5 - cy) < r)));
+      const image = surface.read({ x: 150, y, width: 1, height: 1 }), drawn = inside.at(-1)?.coverage ?? 0, dabs = image.data[3] / 255, edge = Math.abs(Math.abs(y + 0.5 - 100) - radius * (brush.ratio < 1 ? Math.hypot(Math.SQRT1_2, Math.SQRT1_2 * brush.ratio) : 1)) < 1.5;
+      if (!edge) assert.ok(Math.abs(drawn - dabs) < 0.08, `${brush.name} at ${y}: ${drawn} for ${dabs}`);
+    }
+  }
+  const copy = new WorldStore(parseWorld(serializeWorld(store)).records); assert.deepEqual(strokes(copy).map((item) => item.tip), strokes(store).map((item) => item.tip));
+  // Without pressure a pen makes even strokes, and lines and shapes never have a tip.
+  const pencil = kinds.find((brush) => brush.name.includes('Pencil-2'))!; editor.setTools({ brush: pencil, pressure: false }); editor.begin(100, 100, 0.3); editor.move(200, 100, 0.4); editor.end();
+  { const stroke = strokes(store).at(-1)!; assert.equal(stroke.points[2], 1); assert.equal(stroke.sizePressure, false); assert.equal(stroke.tip!.opacityPressure, undefined); }
+  editor.setTools({ tool: 'line' }); draw(editor, [[100, 100], [200, 150]]); assert.equal(strokes(store).at(-1)!.tip, undefined);
+  // Nonsense from outside is put in range or left out.
+  const raw = packRecord(strokes(store)[0]); assert.equal((sanitizeRecord({ ...raw, tip: 'soft' }) as StrokeRecord).tip, undefined);
+  assert.deepEqual((sanitizeRecord({ ...raw, tip: { hardness: -4, flow: NaN, ratio: 0, angle: 1e9, spacing: 0 } }) as StrokeRecord).tip, { hardness: 0, flow: 1, spacing: 0.02, ratio: 0.05, angle: 360 });
 });

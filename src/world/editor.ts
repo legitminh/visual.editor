@@ -1,18 +1,25 @@
+import type { Brush } from '../brush/brush';
+import { DEFAULT_BRUSH } from '../brush/presets';
 import type { RGBAImage } from '../raster/surface';
 import { growMask, matchArea, simplify, traceMask } from '../vector/trace';
 import { hitsStroke } from '../vector/vector';
 import { lineEnd, shapePoints, type ShapeKind } from '../vector/shapes';
 import { layerRecord, MAX_POINTS, newId, ROOT, type LayerRecord, type ObjectRecord, type StrokeRecord, type WorldGeometry, type WorldOp } from './model';
 import { fillContains, UNIT, WorldStore } from './store';
+import { feelsPressure, tipOf } from './tip';
 import { applyMat, invertMat, matScale, mulMat, placementMat, scaleMat, type Chart, type Mat, type Pose, type WorldView } from './view';
 
 export type WorldTool = 'select' | 'brush' | 'highlighter' | 'eraser' | 'line' | 'shape' | 'fill' | 'eyedropper';
 export const DRAWING_TOOLS: readonly WorldTool[] = ['brush', 'highlighter', 'eraser', 'line', 'shape', 'fill'];
 /** Sizes are in screen pixels, so a brush draws as it looks at any zoom. */
-export interface WorldToolState { tool: WorldTool; color: string; size: number; opacity: number; eraserSize: number; shape: ShapeKind; filled: boolean; pressure: boolean;
+export interface WorldToolState { tool: WorldTool; color: string; size: number; opacity: number; eraserSize: number; shape: ShapeKind; filled: boolean;
+  /** The kind of brush the brush tool uses. Its size and opacity are the ones above. */
+  brush: Brush;
+  /** Whether brushes react to how hard a pen is pressed. */
+  pressure: boolean;
   /** Whether moved objects, lines and shapes go to the nearest grid intersection. */
   snap: boolean }
-export const defaultTools = (): WorldToolState => ({ tool: 'select', color: '#202733', size: 6, opacity: 1, eraserSize: 24, shape: 'rectangle', filled: false, pressure: true, snap: false });
+export const defaultTools = (): WorldToolState => ({ tool: 'select', color: '#202733', size: 6, opacity: 1, eraserSize: 24, shape: 'rectangle', filled: false, brush: DEFAULT_BRUSH, pressure: true, snap: false });
 
 /** Where an object's coordinates are: a chart of the world, and the map from the object into that chart. */
 export interface Frame { chart: Chart; m: Mat }
@@ -169,9 +176,11 @@ export class WorldEditor {
     const at = this.toLocal(this.active, sx, sy);
     if (!at) return false;
     const scale = this.pixelsPerUnit(), step = 2 ** Math.round(Math.log2(0.125 / scale)), { color, size, opacity } = this.tools, thin = tool === 'highlighter';
+    // Only the brush tool has a kind of brush; lines, shapes and the highlighter are even.
+    const brush = tool === 'brush' ? this.tools.brush : undefined, presses = !!brush && this.tools.pressure, tip = brush && tipOf(brush, presses), sizePressure = presses && brush.sizePressure;
     const layer = this.layer ?? (this.commit([{ put: layerRecord(this.active) }]), this.layer!);
-    this.live = { kind: 'stroke', id: newId('s'), parent: layer.id, order: this.store.topOrder(layer.id), x: round(at[0], step), y: round(at[1], step), step, points: [0, 0, tool === 'brush' && this.tools.pressure ? pressure : 1],
-      color, size: size / scale, minSize: 0.15, sizePressure: tool === 'brush' && this.tools.pressure, opacity: thin ? Math.min(opacity, 0.4) : opacity, pressureGamma: 1, fine: true };
+    this.live = { kind: 'stroke', id: newId('s'), parent: layer.id, order: this.store.topOrder(layer.id), x: round(at[0], step), y: round(at[1], step), step, points: [0, 0, feelsPressure({ sizePressure, tip }) ? pressure : 1],
+      color, size: size / scale, minSize: brush?.minSize ?? 0, sizePressure, opacity: thin ? Math.min(opacity, 0.4) : opacity, pressureGamma: presses ? brush.pressureGamma : 1, fine: true, ...(tip ? { tip } : {}) };
     this.gesture = { kind: tool === 'line' || tool === 'shape' ? 'figure' : 'draw', origin: [sx, sy], raw: this.live.points };
     this.emit('live');
     return true;
@@ -186,7 +195,7 @@ export class WorldEditor {
     if (!at) return;
     const { points } = live, n = points.length, near = 0.5 / this.pixelsPerUnit();
     if (n >= MAX_POINTS * 3 || Math.hypot(at[0] - points[n - 3], at[1] - points[n - 2]) < near) return;
-    points.push(at[0], at[1], live.sizePressure ? pressure : 1);
+    points.push(at[0], at[1], feelsPressure(live) ? pressure : 1);
     this.live = { ...live };
     this.emit('live');
   }

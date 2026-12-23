@@ -76,13 +76,15 @@ const round = (value: number) => Math.round(value * 100) / 100;
  */
 export interface Outline { circles: [number, number, number][]; quads: number[][] }
 export function strokeOutline(stroke: VectorStroke): Outline {
-  const circles: [number, number, number][] = [], quads: number[][] = [];
-  const p = stroke.points;
-  for (let i = 0; i < p.length; i += 3) {
-    const r = radiusAt(stroke, p[i + 2]);
-    circles.push([p[i], p[i + 1], r]);
-    if (i === 0) continue;
-    const [ax, ay, ar] = circles[circles.length - 2], bx = p[i], by = p[i + 1], br = r;
+  const circles: [number, number, number][] = [], p = stroke.points;
+  for (let i = 0; i < p.length; i += 3) circles.push([p[i], p[i + 1], radiusAt(stroke, p[i + 2])]);
+  return outlineOf(circles);
+}
+/** The outline of a line through circles of any size. */
+export function outlineOf(circles: [number, number, number][]): Outline {
+  const quads: number[][] = [];
+  for (let i = 1; i < circles.length; i++) {
+    const [ax, ay, ar] = circles[i - 1], [bx, by, br] = circles[i];
     const dx = bx - ax, dy = by - ay, length = Math.hypot(dx, dy);
     if (length <= Math.abs(ar - br)) continue; // one circle contains the other
     // External tangents between two circles.

@@ -2,4 +2,5 @@
 export * from './model';
 export * from './store';
 export * from './text';
+export * from './tip';
 export * from './view';

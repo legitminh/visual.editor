@@ -1,12 +1,15 @@
 import type { RGBAImage } from '../raster/surface';
-import { strokeOutline, type VectorStroke } from '../vector/vector';
+import { simplify } from '../vector/trace';
+import { radiusAt, strokeOutline, type Outline, type VectorStroke } from '../vector/vector';
 import { INK } from '../vector/shapes';
 import { chartOf, type Frame, type WorldEditor } from './editor';
 import { ROOT, type ObjectRecord, type StrokeRecord } from './model';
+import { tipLevels, tipSteps, type StrokeTip, type TipRun } from './tip';
 import { applyMat, IDENTITY, matScale, mulMat, placementMat, scaleMat, type Mat, type WorldView } from './view';
 
 type Canvas2D = CanvasRenderingContext2D;
-interface Cached { path: Path2D; /** Same width all along: drawn as one line. */ even: boolean; reach: number; used: number }
+interface Cached { path: Path2D; /** Same width all along: drawn as one line. */ even: boolean; reach: number; used: number; /** A stroke with a tip: its outlines, cut into `steps`. */ tip?: { steps: number; levels: TipPath[] } }
+interface TipPath { coverage: number; path: Path2D }
 /** Someone else in the world: where they look, in world units. */
 export interface WorldPeer { id: string; name: string; x: number; y: number; color: string }
 export interface WorldRenderOptions {
@@ -176,6 +179,8 @@ export class WorldRenderer {
   private stroke(context: Canvas2D, stroke: StrokeRecord, frame: Frame, dpr: number, alpha: number, keep: boolean) {
     const { view } = this, cached = keep ? this.cache(stroke) : { ...buildPath(stroke), used: 0 }, scale = matScale(frame.m);
     const place = view.matrix(frame.chart), far = Math.hypot(frame.m[4], frame.m[5]) + cached.reach * scale;
+    // Pixels across on the screen, which decides how finely a soft tip is drawn.
+    const wide = stroke.size * scale * view.zoom * dpr;
     context.globalAlpha = alpha * stroke.opacity; context.fillStyle = context.strokeStyle = this.color(stroke.color);
     if (place && far <= place.reach) {
       const m = mulMat(place.m, frame.m);
@@ -183,7 +188,16 @@ export class WorldRenderer {
       this.drawn++;
       context.setTransform(m[0] * dpr, m[1] * dpr, m[2] * dpr, m[3] * dpr, m[4] * dpr, m[5] * dpr);
       if (stroke.fill) context.fill(cached.path, 'evenodd');
-      else if (cached.even) { context.lineCap = context.lineJoin = 'round'; context.lineWidth = stroke.size; context.stroke(cached.path); }
+      else if (stroke.tip) {
+        const steps = tipSteps(stroke.tip, wide);
+        if (!cached.tip || cached.tip.steps < steps || cached.tip.steps > steps * 4) {
+          // A stroke being drawn still has every sample; it looks the same with the ones it will keep.
+          const points = keep ? stroke.points : simplify(stroke.points, 0.25 / (scale * view.zoom), 3, [stroke.size]), run: number[] = [];
+          for (let i = 0; i < points.length; i += 3) run.push(points[i], points[i + 1], radiusAt(stroke, points[i + 2]), points[i + 2]);
+          cached.tip = { steps, levels: tipPaths(stroke.tip, stroke.pressureGamma, [run], steps) };
+        }
+        fillTip(context, cached.tip.levels);
+      } else if (cached.even) { context.lineCap = context.lineJoin = 'round'; context.lineWidth = stroke.size; context.stroke(cached.path); }
       else context.fill(cached.path, 'nonzero');
       return;
     }
@@ -196,9 +210,9 @@ export class WorldRenderer {
     let run: number[] = [], wide = 0, any = false, first = 0;
     const flush = () => { if (run.length) runs.push(run); run = []; };
     const add = (x: number, y: number, p: number) => {
-      const at = view.project(frame.chart, ...applyMat(frame.m, x, y)), r = stroke.fill ? 0 : Math.max(0.25, stroke.size / 2 * scale * at.scale * (stroke.sizePressure ? stroke.minSize + (1 - stroke.minSize) * p : 1));
+      const at = view.project(frame.chart, ...applyMat(frame.m, x, y)), r = stroke.fill ? 0 : Math.max(0.25, radiusAt(stroke, p) * scale * at.scale);
       if (at.visible) any = true; else if (!stroke.fill) { flush(); return; }
-      wide = Math.max(wide, r); run.push(at.x, at.y, r);
+      wide = Math.max(wide, r); run.push(at.x, at.y, r); if (stroke.tip) run.push(p);
     };
     const span = (a: number, b: number) => {
       const ax = points[a * 3], ay = points[a * 3 + 1], ap = points[a * 3 + 2], dx = points[b * 3] - ax, dy = points[b * 3 + 1] - ay, dp = points[b * 3 + 2] - ap;
@@ -212,6 +226,7 @@ export class WorldRenderer {
     if (!any || !runs.length) return;
     this.drawn++;
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (stroke.tip) { fillTip(context, tipPaths(stroke.tip, stroke.pressureGamma, runs, tipSteps(stroke.tip, wide * 2 * dpr))); return; }
     const path = new Path2D();
     for (const item of runs) {
       if (!stroke.fill) { outlineInto(path, { id: '', points: item.map((value, index) => index % 3 === 2 ? value / wide : value), color: '', size: wide * 2, minSize: 0, sizePressure: true, opacity: 1, pressureGamma: 1, fine: true }); continue; }
@@ -322,9 +337,21 @@ export class WorldRenderer {
   }
 }
 
-function outlineInto(path: Path2D, stroke: VectorStroke) {
-  const { circles, quads } = strokeOutline(stroke);
-  for (const [x, y, r] of circles) { path.moveTo(x + r, y); path.arc(x, y, r, 0, Math.PI * 2); }
+const outlineInto = (path: Path2D, stroke: VectorStroke) => traceInto(path, strokeOutline(stroke));
+function tipPaths(tip: StrokeTip, gamma: number, runs: readonly TipRun[], steps: number): TipPath[] {
+  return tipLevels(tip, gamma, runs, steps).map(({ coverage, outlines }) => { const path = new Path2D(); for (const outline of outlines) traceInto(path, outline, tip); return { coverage, path }; });
+}
+/** Each outline lies inside the one before, and adds what is missing to its own coverage. */
+function fillTip(context: Canvas2D, levels: readonly TipPath[]) {
+  const opacity = context.globalAlpha;
+  let under = 0;
+  for (const { coverage, path } of levels) { const now = coverage * opacity; context.globalAlpha = Math.min(1, 1 - (1 - now) / (1 - under)); context.fill(path, 'nonzero'); under = Math.min(now, 0.9999); }
+}
+function traceInto(path: Path2D, { circles, quads }: Outline, tip?: StrokeTip) {
+  if (tip && tip.ratio < 1) {
+    const turn = tip.angle * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
+    for (const [x, y, r] of circles) { path.moveTo(x + r * cos, y + r * sin); path.ellipse(x, y, r, r * tip.ratio, turn, 0, Math.PI * 2); }
+  } else for (const [x, y, r] of circles) { path.moveTo(x + r, y); path.arc(x, y, r, 0, Math.PI * 2); }
   for (const q of quads) { path.moveTo(q[0], q[1]); path.lineTo(q[2], q[3]); path.lineTo(q[4], q[5]); path.lineTo(q[6], q[7]); path.closePath(); }
 }
 function buildPath(stroke: StrokeRecord): Omit<Cached, 'used'> {
@@ -333,6 +360,7 @@ function buildPath(stroke: StrokeRecord): Omit<Cached, 'used'> {
   for (let i = 0; i < points.length; i += 3) { reach = Math.max(reach, Math.hypot(points[i], points[i + 1])); if (stroke.sizePressure && points[i + 2] !== points[2]) even = false; }
   // A varying or partly pressed line is drawn as its outline.
   if (stroke.sizePressure && points[2] !== 1) even = false;
+  if (stroke.tip) return { path, even: false, reach: reach + stroke.size / 2 };
   if (stroke.fill || even) {
     for (let i = 0; i < points.length; i += 3) { if (!i || starts.has(i / 3)) { if (i && stroke.fill) path.closePath(); path.moveTo(points[i], points[i + 1]); } else path.lineTo(points[i], points[i + 1]); }
     if (stroke.fill) path.closePath();
