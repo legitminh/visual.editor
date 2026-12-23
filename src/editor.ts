@@ -656,8 +656,8 @@ export class VisualEditor {
     const session = this.transform;
     if (!session) return false;
     // Turning there and back leaves rounding errors, which are not outside.
-    const box = quadBounds(session.quad), by = 1e-3;
-    return box.x < -by || box.y < -by || box.x + box.width > this.width + by || box.y + box.height > this.height + by;
+    const by = 1e-3;
+    return session.quad.some(([x, y]) => x < -by || y < -by || x > this.width + by || y > this.height + by);
   }
   /** Commit as one undoable step. `keepOutside: false` crops transformed content to the canvas. */
   commitTransformSession(keepOutside = true) {
