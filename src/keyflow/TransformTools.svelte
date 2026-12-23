@@ -56,7 +56,7 @@
 {@render children?.()}
 
 <style>
-  .transform-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 .4ch; }
+  .transform-group { display: inline-flex; flex-wrap: wrap; max-width: 100%; align-items: center; gap: 0 .4ch; }
   .transform-group :global(.keyflow-slider) { padding: 0; gap: .3ch; --slider-length: 10rem; }
   .transform-group :global(button:disabled) { opacity: .4; }
   .transform-angle { display: inline-block; min-width: 5ch; }
