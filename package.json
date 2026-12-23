@@ -17,7 +17,7 @@
   },
   "repository": { "type": "git", "url": "https://github.com/legitminh/visual.editor.git" },
   "devDependencies": {
-    "@legitminh/keyflow": "github:legitminh/keyflow#b5e71e24e825c925c019b922c94445bfaaa04281",
+    "@legitminh/keyflow": "github:legitminh/keyflow#4edfb494969182e6feb01e2b7be955fda88a5950",
     "svelte": "^5.57.3",
     "svelte-check": "^4.6.0",
     "tsx": "^4.20.0",
