@@ -147,6 +147,10 @@ export function nextAngle(degrees: number, direction: 1 | -1, snap = true) {
   const at = degrees / ANGLE_SNAP;
   return wrapAngle((direction > 0 ? Math.floor(at + 1e-6) + 1 : Math.ceil(at - 1e-6) - 1) * ANGLE_SNAP);
 }
+/** How far a quad is turned, in degrees clockwise: the direction from the middle of its left side to that of its right side. */
+export function quadAngle(q: Quad) { const [ax, ay] = edgeMidpoint(q, 3), [bx, by] = edgeMidpoint(q, 1); return wrapAngle(Math.atan2(by - ay, bx - ax) * 180 / Math.PI); }
+/** Turn a quad around its middle until it is at an angle. */
+export function turnQuad(q: Quad, degrees: number): Quad { return rotateQuad(q, (degrees - quadAngle(q)) * Math.PI / 180); }
 /** Scale a quad along its own two directions, around its middle, however it was turned. */
 export function stretchQuad(q: Quad, horizontal: number, vertical: number): Quad {
   const matrix = squareToQuad(q), at = (u: number, v: number) => applyMatrix(matrix, 0.5 + (u - 0.5) * horizontal, 0.5 + (v - 0.5) * vertical);
