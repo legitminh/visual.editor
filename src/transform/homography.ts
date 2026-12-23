@@ -137,15 +137,17 @@ export const edgeMidpoint = (q: Quad, edge: number): Point => [(q[edge][0] + q[(
 export type TransformAxis = 'all' | 'horizontal' | 'vertical';
 /** Turning snaps to whole multiples of this, in degrees. */
 export const ANGLE_SNAP = 45;
-/** One press makes a selection larger or smaller by this much of the size it had before it was transformed. */
+/** With snapping, one step makes a selection larger or smaller by this much of the size it had before it was transformed. */
 export const SIZE_STEP = 0.1;
+/** Without snapping, one step makes it this many times larger, or smaller. */
+export const SIZE_RATIO = 1.1;
 /** The same direction as an angle above -180° and up to 180°. */
 export const wrapAngle = (degrees: number) => { const turn = ((degrees % 360) + 360) % 360; return turn > 180 ? turn - 360 : turn; };
-/** One press left (-1) or right (1): to the next multiple of 45°, or by one degree without snapping. */
-export function nextAngle(degrees: number, direction: 1 | -1, snap = true) {
-  if (!snap) return wrapAngle(Math.round(degrees) + direction);
-  const at = degrees / ANGLE_SNAP;
-  return wrapAngle((direction > 0 ? Math.floor(at + 1e-6) + 1 : Math.ceil(at - 1e-6) - 1) * ANGLE_SNAP);
+/** Turned by steps, left (below 0) or right: to the next multiples of 45°, or by degrees, and parts of them, without snapping. */
+export function nextAngle(degrees: number, steps: number, snap = true) {
+  if (!snap) return wrapAngle(degrees + steps);
+  const at = degrees / ANGLE_SNAP, by = Math.sign(steps) * Math.max(1, Math.round(Math.abs(steps)));
+  return steps ? wrapAngle((steps > 0 ? Math.floor(at + 1e-6) + by : Math.ceil(at - 1e-6) + by) * ANGLE_SNAP) : wrapAngle(degrees);
 }
 /** How far a quad is turned, in degrees clockwise: the direction from the middle of its left side to that of its right side. */
 export function quadAngle(q: Quad) { const [ax, ay] = edgeMidpoint(q, 3), [bx, by] = edgeMidpoint(q, 1); return wrapAngle(Math.atan2(by - ay, bx - ax) * 180 / Math.PI); }
@@ -156,12 +158,49 @@ export function stretchQuad(q: Quad, horizontal: number, vertical: number): Quad
   const matrix = squareToQuad(q), at = (u: number, v: number) => applyMatrix(matrix, 0.5 + (u - 0.5) * horizontal, 0.5 + (v - 0.5) * vertical);
   return [at(0, 0), at(1, 0), at(1, 1), at(0, 1)];
 }
-/** One press larger or smaller. The step, and what is horizontal and vertical, are those of `from`, the selection as it was. */
-export function growQuad(from: Rect, q: Quad, axis: TransformAxis, up: boolean): Quad {
+/**
+ * The side of the upright box around a turned rectangle that says how large it is along an axis. That is
+ * `own * size + rest`, where `size` is the rectangle's side that is being resized.
+ */
+function boxSide([width, height]: Point, degrees: number, axis: TransformAxis) {
+  const turn = degrees * Math.PI / 180, cos = Math.abs(Math.cos(turn)), sin = Math.abs(Math.sin(turn)), most = Math.max(cos, sin), least = Math.min(cos, sin);
+  if (axis === 'all') return { size: Math.max(width * cos + height * sin, width * sin + height * cos), own: 1, rest: 0 };
+  return axis === 'horizontal' ? { size: width, own: most, rest: height * least } : { size: height, own: most, rest: width * least };
+}
+/** The scale nearest to `by` that makes the upright box around a turned rectangle a whole number of units, at least one. */
+export function fitScale(now: Point, degrees: number, axis: TransformAxis, by: number, unit: number) {
+  const { size, own, rest } = boxSide(now, degrees, axis);
+  if (!(size > 1e-9)) return by;
+  const units = Math.max(1, Math.floor(rest / unit + 1e-6) + (rest > 1e-9 ? 1 : 0), Math.round((own * size * by + rest) / unit));
+  return (units * unit - rest) / (own * size);
+}
+/**
+ * How many times larger steps make a rectangle, from its size now. Without `unit` it is smooth: any part of a step
+ * works, and as many steps back undo it. With `unit` the upright box around it becomes a whole number of units;
+ * a step is `share` of the size it had at first, `was`, or else one unit.
+ */
+export function stepScale(now: Point, degrees: number, axis: TransformAxis, steps: number, unit?: number, was?: Point, share = SIZE_STEP) {
+  if (!steps) return 1;
+  const { size, own, rest } = boxSide(now, degrees, axis);
+  if (!(size > 1e-9)) return 1;
+  if (!unit) return SIZE_RATIO ** steps;
+  const side = own * size + rest, first = was ? boxSide(was, degrees, axis) : undefined, step = first ? Math.max(unit, share * first.own * first.size) : unit;
+  const wanted = (side + steps * (first ? share * first.own * first.size : unit)) / unit, at = side / unit;
+  // Always at least one unit further, and never away to nothing.
+  const units = steps > 0 ? Math.max(Math.floor(at + 1e-6) + 1, Math.round(wanted)) : Math.max(Math.ceil((rest + step * (rest ? .5 : 1)) / unit - 1e-6), Math.min(Math.ceil(at - 1e-6) - 1, Math.round(wanted)));
+  const next = (units * unit - rest) / own;
+  return steps < 0 && next >= size || next <= 0 ? 1 : next / size;
+}
+/** A quad larger or smaller by steps, smoothly or, when snapping, to a box of whole pixels. Horizontal and vertical are its own directions, and `from` is how it was. */
+export function growQuad(from: Rect, q: Quad, axis: TransformAxis, steps: number, snap = true): Quad {
   const across = (a: number, b: number) => { const p = edgeMidpoint(q, a), r = edgeMidpoint(q, b); return Math.hypot(p[0] - r[0], p[1] - r[1]); };
-  const now: Point = [across(1, 3) / Math.max(1e-9, from.width), across(0, 2) / Math.max(1e-9, from.height)];
-  const size = axis === 'horizontal' ? now[0] : axis === 'vertical' ? now[1] : Math.sqrt(now[0] * now[1]), next = size + (up ? SIZE_STEP : -SIZE_STEP);
-  if (!(size > 0) || (!up && next < SIZE_STEP / 2)) return q;
-  const by = next / size;
+  const now: Point = [across(1, 3), across(0, 2)], by = stepScale(now, quadAngle(q), axis, steps, snap ? 1 : undefined, [from.width, from.height]);
+  if (steps < 0 && (axis === 'horizontal' ? now[0] : axis === 'vertical' ? now[1] : Math.max(...now)) * by < 1 - 1e-6) return q;
   return stretchQuad(q, axis === 'vertical' ? 1 : by, axis === 'horizontal' ? 1 : by);
+}
+/** Move a quad; when snapping, the box around it to whole pixels. */
+export function nudgeQuad(q: Quad, dx: number, dy: number, snap = true): Quad {
+  if (!snap) return translateQuad(q, dx, dy);
+  const x = Math.min(...q.map((p) => p[0])), y = Math.min(...q.map((p) => p[1]));
+  return translateQuad(q, dx ? Math.round(x + dx) - x : 0, dy ? Math.round(y + dy) - y : 0);
 }
