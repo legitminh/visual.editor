@@ -111,27 +111,32 @@ export class WorldRenderer {
   private childFrame(object: ObjectRecord, frame: Frame | undefined): Frame {
     return frame ? { chart: frame.chart, m: mulMat(frame.m, placementMat(object)) } : { chart: chartOf(object, this.view.geometry), m: scaleMat(object) };
   }
-  /** An object's layers, then the objects in it. */
+  /** An object's layers, bottom to top: the strokes of each, then the objects on it. */
   private contents(target: Canvas2D, object: string, frame: Frame | undefined, dpr: number, depth: number, skip?: string) {
     const { store } = this.editor, { view } = this, unit = view.zoom * (frame ? matScale(frame.m) : 1);
-    const seen = this.visibleRect(frame), tiny = view.geometry === 'space' ? 0 : 0.5 / unit;
+    const seen = this.visibleRect(frame), tiny = view.geometry === 'space' ? 0 : 0.5 / unit, scattered = view.geometry === 'space' && !frame;
+    const objects = store.shownObjects(object), on = new Map<string | undefined, ObjectRecord[]>();
+    for (const child of objects) { const layer = store.layerFor(child)?.id, list = on.get(layer); if (list) list.push(child); else on.set(layer, [child]); }
     for (const layer of store.layersOf(object)) {
       if (!layer.visible || layer.opacity <= 0) continue;
-      const strokes = seen ? store.strokesIn(layer.id, seen, tiny) : store.strokesOf(layer.id);
-      if (!strokes.length) continue;
+      const strokes = seen ? store.strokesIn(layer.id, seen, tiny) : store.strokesOf(layer.id), children = scattered ? undefined : on.get(layer.id);
+      if (!strokes.length && !children) continue;
       const context = layer.opacity < 1 ? this.group(depth + 1, target.canvas) : target;
       for (const stroke of strokes) this.stroke(context, stroke, this.place(stroke, frame), dpr, 1, true);
+      if (children) this.children(context, children, frame, dpr, context === target ? depth : depth + 1, skip);
       if (context !== target) this.stamp(target, context.canvas, layer.opacity);
       context.globalAlpha = 1;
     }
-    let children = store.objectsOf(object);
-    // Nearer things in space cover farther ones.
-    if (view.geometry === 'space' && !frame) children = children.map((child) => ({ child, scale: view.look(child.x, child.y, 0).scale })).sort((a, b) => a.scale - b.scale).map((item) => item.child);
+    // Things standing in space cover each other by distance, whatever their layer.
+    if (scattered) this.children(target, objects.map((child) => ({ child, scale: view.look(child.x, child.y, 0).scale })).sort((a, b) => a.scale - b.scale).map((item) => item.child), frame, dpr, depth, skip);
+    else if (on.has(undefined)) this.children(target, on.get(undefined)!, frame, dpr, depth, skip);
+  }
+  private children(target: Canvas2D, children: readonly ObjectRecord[], frame: Frame | undefined, dpr: number, depth: number, skip?: string) {
     for (const child of children) {
       if (child.id === skip) continue;
       const inside = this.childFrame(child, frame), box = this.boxOnScreen(child.id, inside);
       if (!box || box.size < 0.5) continue;
-      if (view.geometry === 'space' && !frame) this.block(target, inside, dpr);
+      if (this.view.geometry === 'space' && !frame) this.block(target, inside, dpr);
       this.contents(target, child.id, inside, dpr, depth, skip);
     }
   }
@@ -299,7 +304,8 @@ export class WorldRenderer {
       context.setLineDash([]); context.globalAlpha = alpha; context.beginPath(); context.moveTo(at.x - 8, at.y); context.lineTo(at.x + 8, at.y); context.moveTo(at.x, at.y - 8); context.lineTo(at.x, at.y + 8); context.stroke(); context.setLineDash([6, 5]);
     };
     if (open) center(open, 0.6);
-    for (const child of store.objectsOf(editor.active)) if (child.id === options.hover || child.id === options.selected || options.outlines) {
+    const shown = new Set(store.shownObjects(editor.active).map((child) => child.id));
+    for (const child of store.objectsOf(editor.active)) if (!shown.has(child.id) && child.id !== options.selected) continue; else if (child.id === options.hover || child.id === options.selected || options.outlines) {
       const frame = this.childFrame(child, open), selected = child.id === options.selected, alpha = selected ? 1 : child.id === options.hover ? 0.9 : 0.35;
       if (selected) { context.setLineDash([]); context.lineWidth = 2.5; }
       outline(child.id, frame, alpha); context.lineWidth = 1.5; center(frame, alpha);

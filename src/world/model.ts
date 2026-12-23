@@ -21,6 +21,8 @@ export interface ObjectRecord {
   name: string;
   x: number; y: number;
   scale: number;
+  /** The layer of its parent it is on: above that layer's strokes and below the layers over it. The top layer when missing. */
+  layer?: string;
   order: number;
   /** Free text shown with the object, one `key: value` per line; indentation nests. */
   stats?: string;
@@ -122,6 +124,7 @@ export function sanitizeRecord(input: unknown): WorldRecord | undefined {
     return {
       kind: 'object', id, parent: root ? null : raw.parent as string, name: text(raw.name, 60).trim() || (root ? 'world' : 'object'),
       x: root ? 0 : number(raw.x, 0), y: root ? 0 : number(raw.y, 0), scale: root ? 1 : number(raw.scale, 1, 1e-6, 1e6), order,
+      ...(!root && typeof raw.layer === 'string' && idPattern.test(raw.layer) ? { layer: raw.layer } : {}),
       ...(stats.trim() ? { stats } : {}),
       ...(root ? { geometry: WORLD_GEOMETRIES.includes(raw.geometry as WorldGeometry) ? raw.geometry as WorldGeometry : 'plane', radius: number(raw.radius, DEFAULT_RADIUS, 1, MAX_RADIUS), ...(background ? { background } : {}) } : {})
     };

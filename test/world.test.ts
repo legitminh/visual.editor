@@ -201,3 +201,20 @@ test('with snapping on, moved objects and shapes go to grid intersections of the
   // Inside an object the grid is its own, and finer when there is room for it.
   editor.open(id); view.pose = editor.poseFor(id); assert.equal(editor.gridPower, -1); assert.deepEqual(editor.snapped([0.27, -0.04]), [0.3, 0]);
 });
+
+test('objects belong to a layer of their parent, above its strokes and below the layers over it', () => {
+  const { store, editor } = setup(), ground = store.layersOf(ROOT)[0].id, a = editor.addObject('a')!;
+  assert.equal(store.object(a)!.layer, ground);
+  editor.addLayer(); const sky = editor.layer!.id, b = editor.addObject('b')!, c = editor.addObject('c')!; assert.equal(store.object(b)!.layer, sky);
+  const shown = () => store.shownObjects(ROOT).map((item) => item.name).join('');
+  assert.equal(shown(), 'abc'); assert.equal(editor.objectAt(400, 300)?.id, c);
+  editor.shift(b, true); assert.equal(shown(), 'acb'); assert.equal(editor.shift(a, true), false, 'only among objects of its layer');
+  editor.shift(sky, false); assert.equal(shown(), 'cba'); assert.equal(editor.objectAt(400, 300)?.id, a); editor.undo();
+  editor.patchLayer(sky, { visible: false }); assert.equal(shown(), 'a'); assert.equal(editor.objectAt(400, 300)?.id, a); editor.undo();
+  editor.patchLayer(ground, { locked: true }); assert.equal(editor.grab(a, 400, 300), false); editor.undo(); assert.ok(editor.grab(a, 400, 300)); editor.cancel();
+  assert.ok(editor.setLayer(a, sky)); assert.equal(shown(), 'cba'); assert.equal(editor.setLayer(a, 'nowhere'), false);
+  const copy = new WorldStore(parseWorld(serializeWorld(store)).records); assert.equal(copy.shownObjects(ROOT).map((item) => item.name).join(''), 'cba'); assert.equal(copy.object(b)!.layer, sky);
+  // Without its layer an object is on top; a new parent means one of its layers.
+  editor.remove(sky); assert.equal(store.layerFor(store.object(b)!)!.id, ground); assert.equal(shown().length, 3);
+  assert.ok(editor.reparent(b, a)); assert.equal(store.object(b)!.layer, store.layersOf(a)[0].id);
+});

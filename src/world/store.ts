@@ -100,6 +100,18 @@ export class WorldStore {
   }
   layersOf(object: string) { return this.childrenOf(object).filter((record): record is LayerRecord => record.kind === 'layer'); }
   objectsOf(object: string) { return this.childrenOf(object).filter((record): record is ObjectRecord => record.kind === 'object'); }
+  /** The layer an object is on in its parent; undefined when the parent has none. */
+  layerFor(object: ObjectRecord): LayerRecord | undefined {
+    const own = this.layer(object.layer ?? '');
+    return own?.parent === object.parent ? own : object.parent === null ? undefined : this.layersOf(object.parent).at(-1);
+  }
+  /** Direct objects in the order they are drawn, bottom to top, without those on hidden layers. */
+  shownObjects(object: string): ObjectRecord[] {
+    const layers = this.layersOf(object), objects = this.objectsOf(object);
+    if (!objects.length || !layers.length) return objects;
+    const at = new Map(layers.map((layer, index) => [layer.id, index])), place = (item: ObjectRecord) => at.get(item.layer ?? '') ?? layers.length - 1;
+    return objects.filter((item) => { const layer = layers[place(item)]; return layer.visible && layer.opacity > 0; }).sort((a, b) => place(a) - place(b));
+  }
   strokesOf(layer: string) { return this.childrenOf(layer) as readonly StrokeRecord[]; }
 
   /** The object a record is in: its own id for an object. */

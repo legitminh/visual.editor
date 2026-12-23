@@ -293,7 +293,7 @@ export class WorldEditor {
   // ---------------------------------------------------------------- objects
   /** The topmost child of the open object under a screen point. */
   objectAt(sx: number, sy: number): ObjectRecord | undefined {
-    for (const child of this.store.objectsOf(this.active).toReversed()) if (this.covers(child.id, sx, sy)) return child;
+    for (const child of this.store.shownObjects(this.active).toReversed()) if (this.covers(child.id, sx, sy)) return child;
     return undefined;
   }
   covers(object: string, sx: number, sy: number) {
@@ -312,7 +312,7 @@ export class WorldEditor {
   /** Add an empty object at a screen point (the middle by default) of the open object. */
   addObject(name: string, sx = this.view.width / 2, sy = this.view.height / 2) {
     const point = this.toLocal(this.active, sx, sy) ?? [0, 0], at = this.tools.snap ? this.snapped(point) : point, id = newId('o');
-    return this.commit([{ put: { kind: 'object', id, parent: this.active, name, x: at[0], y: at[1], scale: 1, order: this.store.topOrder(this.active) } }, { put: layerRecord(id) }]) ? id : undefined;
+    return this.commit([{ put: { kind: 'object', id, parent: this.active, name, x: at[0], y: at[1], scale: 1, ...this.onLayer(this.active), order: this.store.topOrder(this.active) } }, { put: layerRecord(id) }]) ? id : undefined;
   }
   patchObject(id: string, patch: Partial<Omit<ObjectRecord, 'kind' | 'id'>>) { const object = this.store.object(id); return !!object && this.commit([{ put: { ...object, ...patch } }]); }
   patchLayer(id: string, patch: Partial<Omit<LayerRecord, 'kind' | 'id'>>) { const layer = this.store.layer(id); return !!layer && this.commit([{ put: { ...layer, ...patch } }]); }
@@ -321,11 +321,21 @@ export class WorldEditor {
     const count = this.store.layersOf(this.active).length, layer = layerRecord(this.active, `layer ${count + 1}`, this.store.orderAbove(this.active, this.layer?.id));
     if (this.commit([{ put: layer }])) this.selectLayer(layer.id);
   }
-  /** Swap a layer or object with its neighbour of the same kind: up is drawn later. */
+  /** Where a new object in `parent` goes: the layer chosen there, or its top one. */
+  private onLayer(parent: string) {
+    const chosen = this.store.layer(this.layers.get(parent) ?? ''), layer = chosen?.parent === parent ? chosen : this.store.layersOf(parent).at(-1);
+    return { layer: layer?.id };
+  }
+  /** Put an object on another layer of its parent, in front of what is there. */
+  setLayer(id: string, layer: string) {
+    const object = this.store.object(id);
+    return !!object?.parent && this.store.layer(layer)?.parent === object.parent && this.patchObject(id, { layer, order: this.store.topOrder(object.parent) });
+  }
+  /** Swap a layer or object with its neighbour of the same kind (and layer): up is drawn later. */
   shift(id: string, up: boolean) {
     const record = this.store.get(id);
     if (!record || record.parent === null || record.kind === 'stroke') return false;
-    const peers = this.store.childrenOf(record.parent).filter((item) => item.kind === record.kind), other = peers[peers.indexOf(record) + (up ? 1 : -1)];
+    const peers = this.store.childrenOf(record.parent).filter((item) => item.kind === record.kind && (item.kind !== 'object' || this.store.layerFor(item) === this.store.layerFor(record as ObjectRecord))), other = peers[peers.indexOf(record) + (up ? 1 : -1)];
     return !!other && this.commit([{ put: { ...record, order: other.order } }, { put: { ...other, order: record.order } as typeof other }]);
   }
   setGeometry(geometry: WorldGeometry, radius = this.store.root.radius) { return this.patchObject(ROOT, { geometry, radius }); }
@@ -336,12 +346,12 @@ export class WorldEditor {
     if (!object || !from || object.parent === parent || !this.store.object(parent) || this.store.pathOf(parent).some((item) => item.id === id)) return false;
     const to = this.frameOf(parent), world = this.view.fromChart(from.chart, from.m[4], from.m[5]);
     const [x, y] = to ? applyMat(invertMat(to.m), ...this.view.worldToChart(to.chart, ...world)) : world;
-    return this.commit([{ put: { ...object, parent, x, y, scale: matScale(from.m) / (to ? matScale(to.m) : 1), order: this.store.topOrder(parent) } }]);
+    return this.commit([{ put: { ...object, parent, x, y, scale: matScale(from.m) / (to ? matScale(to.m) : 1), ...this.onLayer(parent), order: this.store.topOrder(parent) } }]);
   }
   /** Start dragging a child of the open object. Whoever may edit the child may move it. */
   grab(id: string, sx: number, sy: number) {
     const before = this.store.object(id), at = this.toLocal(this.active, sx, sy);
-    if (!before || !at || !this.may(id)) return false;
+    if (!before || !at || !this.may(id) || this.store.layerFor(before)?.locked) return false;
     this.gesture = { kind: 'move', before, grab: [before.x - at[0], before.y - at[1]], sent: 0 };
     return true;
   }
