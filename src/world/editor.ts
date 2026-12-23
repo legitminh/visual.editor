@@ -4,7 +4,7 @@ import { hitsStroke } from '../vector/vector';
 import { lineEnd, shapePoints, type ShapeKind } from '../vector/shapes';
 import { layerRecord, MAX_POINTS, newId, ROOT, type LayerRecord, type ObjectRecord, type StrokeRecord, type WorldGeometry, type WorldOp } from './model';
 import { fillContains, UNIT, WorldStore } from './store';
-import { applyMat, invertMat, matScale, mulMat, placementMat, spinMat, type Chart, type Mat, type Pose, type WorldView } from './view';
+import { applyMat, invertMat, matScale, mulMat, placementMat, scaleMat, type Chart, type Mat, type Pose, type WorldView } from './view';
 
 export type WorldTool = 'select' | 'brush' | 'highlighter' | 'eraser' | 'line' | 'shape' | 'fill' | 'eyedropper';
 export const DRAWING_TOOLS: readonly WorldTool[] = ['brush', 'highlighter', 'eraser', 'line', 'shape', 'fill'];
@@ -75,7 +75,7 @@ export class WorldEditor {
   frameOf(object: string): Frame | undefined {
     const [, first, ...rest] = this.store.pathOf(object);
     if (!first) return undefined;
-    return { chart: chartOf(first, this.view.geometry), m: rest.reduce((m, item) => mulMat(m, placementMat(item)), spinMat(first)) };
+    return { chart: chartOf(first, this.view.geometry), m: rest.reduce((m, item) => mulMat(m, placementMat(item)), scaleMat(first)) };
   }
   /** A screen point in an object's coordinates. */
   toLocal(object: string, sx: number, sy: number): [number, number] | undefined {
@@ -106,7 +106,7 @@ export class WorldEditor {
   }
 
   /**
-   * The camera over an object's own center: the point its place in its parent refers to, and that it scales and turns
+   * The camera over an object's own center: the point its place in its parent refers to, and that it scales
    * around. For the root that is the world's origin.
    */
   centerPose(object: string): Pose {
@@ -293,7 +293,7 @@ export class WorldEditor {
   /** Add an empty object at a screen point (the middle by default) of the open object. */
   addObject(name: string, sx = this.view.width / 2, sy = this.view.height / 2) {
     const at = this.toLocal(this.active, sx, sy) ?? [0, 0], id = newId('o');
-    return this.commit([{ put: { kind: 'object', id, parent: this.active, name, x: at[0], y: at[1], scale: 1, rotation: 0, order: this.store.topOrder(this.active) } }, { put: layerRecord(id) }]) ? id : undefined;
+    return this.commit([{ put: { kind: 'object', id, parent: this.active, name, x: at[0], y: at[1], scale: 1, order: this.store.topOrder(this.active) } }, { put: layerRecord(id) }]) ? id : undefined;
   }
   patchObject(id: string, patch: Partial<Omit<ObjectRecord, 'kind' | 'id'>>) { const object = this.store.object(id); return !!object && this.commit([{ put: { ...object, ...patch } }]); }
   patchLayer(id: string, patch: Partial<Omit<LayerRecord, 'kind' | 'id'>>) { const layer = this.store.layer(id); return !!layer && this.commit([{ put: { ...layer, ...patch } }]); }
@@ -311,10 +311,18 @@ export class WorldEditor {
   }
   setGeometry(geometry: WorldGeometry, radius = this.store.root.radius) { return this.patchObject(ROOT, { geometry, radius }); }
 
-  /** Start dragging a child of the open object. */
+  /** Move an object into another one, in front of what is there. It stays where it is and as large as it is in the world. */
+  reparent(id: string, parent: string) {
+    const object = this.store.object(id), from = this.frameOf(id);
+    if (!object || !from || object.parent === parent || !this.store.object(parent) || this.store.pathOf(parent).some((item) => item.id === id)) return false;
+    const to = this.frameOf(parent), world = this.view.fromChart(from.chart, from.m[4], from.m[5]);
+    const [x, y] = to ? applyMat(invertMat(to.m), ...this.view.worldToChart(to.chart, ...world)) : world;
+    return this.commit([{ put: { ...object, parent, x, y, scale: matScale(from.m) / (to ? matScale(to.m) : 1), order: this.store.topOrder(parent) } }]);
+  }
+  /** Start dragging a child of the open object. Whoever may edit the child may move it. */
   grab(id: string, sx: number, sy: number) {
     const before = this.store.object(id), at = this.toLocal(this.active, sx, sy);
-    if (!before || !at || !this.may(this.active)) return false;
+    if (!before || !at || !this.may(id)) return false;
     this.gesture = { kind: 'move', before, grab: [before.x - at[0], before.y - at[1]], sent: 0 };
     return true;
   }

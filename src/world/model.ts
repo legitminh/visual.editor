@@ -3,7 +3,7 @@ import type { VectorStroke } from '../vector/vector';
 /**
  * A world is a tree of objects. The world itself is the root object, and every object is a world of its own: it has
  * layers of strokes and child objects, all in its own coordinates. An object never knows about its parent; the
- * placement (x, y, scale, rotation) on its record belongs to the parent's side.
+ * placement (x, y, scale) on its record belongs to the parent's side.
  *
  * Everything is a flat set of small immutable records that refer to their parent by id, so an edit is a few
  * `put`/`del` operations. The same operations drive undo, multiplayer and storage.
@@ -21,8 +21,6 @@ export interface ObjectRecord {
   name: string;
   x: number; y: number;
   scale: number;
-  /** Radians, clockwise. */
-  rotation: number;
   order: number;
   /** Free text shown with the object, one `key: value` per line; indentation nests. */
   stats?: string;
@@ -64,7 +62,7 @@ export function newId(prefix = '') {
 }
 
 export const rootRecord = (patch: Partial<ObjectRecord> = {}): ObjectRecord =>
-  ({ kind: 'object', id: ROOT, parent: null, name: 'world', x: 0, y: 0, scale: 1, rotation: 0, order: 0, geometry: 'plane', radius: DEFAULT_RADIUS, ...patch });
+  ({ kind: 'object', id: ROOT, parent: null, name: 'world', x: 0, y: 0, scale: 1, order: 0, geometry: 'plane', radius: DEFAULT_RADIUS, ...patch });
 export const layerRecord = (parent: string, name = 'layer 1', order = 1): LayerRecord =>
   ({ kind: 'layer', id: newId('l'), parent, name, visible: true, opacity: 1, locked: false, order });
 export const emptyWorld = (name = 'world'): WorldRecord[] => [rootRecord({ name }), layerRecord(ROOT)];
@@ -123,7 +121,7 @@ export function sanitizeRecord(input: unknown): WorldRecord | undefined {
     const stats = text(raw.stats, 4000), background = typeof raw.background === 'string' && colorPattern.test(raw.background) ? raw.background.toLowerCase() : undefined;
     return {
       kind: 'object', id, parent: root ? null : raw.parent as string, name: text(raw.name, 60).trim() || (root ? 'world' : 'object'),
-      x: root ? 0 : number(raw.x, 0), y: root ? 0 : number(raw.y, 0), scale: root ? 1 : number(raw.scale, 1, 1e-6, 1e6), rotation: root ? 0 : number(raw.rotation, 0, -1e4, 1e4), order,
+      x: root ? 0 : number(raw.x, 0), y: root ? 0 : number(raw.y, 0), scale: root ? 1 : number(raw.scale, 1, 1e-6, 1e6), order,
       ...(stats.trim() ? { stats } : {}),
       ...(root ? { geometry: WORLD_GEOMETRIES.includes(raw.geometry as WorldGeometry) ? raw.geometry as WorldGeometry : 'plane', radius: number(raw.radius, DEFAULT_RADIUS, 1, MAX_RADIUS), ...(background ? { background } : {}) } : {})
     };

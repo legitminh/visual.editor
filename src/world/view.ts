@@ -12,8 +12,8 @@ export function invertMat(m: Mat): Mat {
 }
 export const matScale = (m: Mat) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
 /** Turn and scale of an object, without its position. */
-export const spinMat = (o: Pick<ObjectRecord, 'scale' | 'rotation'>): Mat => { const c = Math.cos(o.rotation) * o.scale, s = Math.sin(o.rotation) * o.scale; return [c, s, -s, c, 0, 0]; };
-export const placementMat = (o: Pick<ObjectRecord, 'x' | 'y' | 'scale' | 'rotation'>): Mat => { const m = spinMat(o); return [m[0], m[1], m[2], m[3], o.x, o.y]; };
+export const scaleMat = (o: Pick<ObjectRecord, 'scale'>): Mat => [o.scale, 0, 0, o.scale, 0, 0];
+export const placementMat = (o: Pick<ObjectRecord, 'x' | 'y' | 'scale'>): Mat => [o.scale, 0, 0, o.scale, o.x, o.y];
 
 type Vec = [number, number, number];
 const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -165,12 +165,26 @@ export class WorldView {
     const t = this.high / -rise;
     return [this.cx + (right * c - ahead * s) * t, this.cy + (-right * s - ahead * c) * t];
   }
+  /** A point of one chart in the world's coordinates, on the screen or not. */
+  fromChart(chart: Chart, u: number, v: number): [number, number] {
+    const r = Math.hypot(u, v);
+    if (this.geometry !== 'sphere' || !r) return [chart.x + u, chart.y + v];
+    const { n, e, s } = this.basis(chart.x, chart.y), a = r / this.radius;
+    return this.fromVector(mix(n, Math.cos(a), e, Math.sin(a) * u / r, s, Math.sin(a) * v / r));
+  }
+  /** A world point in a chart's coordinates, on the screen or not. */
+  worldToChart(chart: Chart, x: number, y: number): [number, number] {
+    return this.geometry === 'sphere' ? this.intoChart(chart, this.basis(x, y).n) : [x - chart.x, y - chart.y];
+  }
   /** A screen point in a chart's coordinates. */
   toChart(chart: Chart, sx: number, sy: number): [number, number] | undefined {
     if (this.geometry === 'plane') return applyMat(invertMat(this.matrix(chart)!.m), sx, sy);
     if (this.geometry === 'space') { const at = this.locate(sx, sy); return at && [at[0] - chart.x, at[1] - chart.y]; }
     const p = this.facing(sx, sy);
-    if (!p) return undefined;
+    return p && this.intoChart(chart, p);
+  }
+  /** A point of the globe in a chart's coordinates. */
+  private intoChart(chart: Chart, p: Vec): [number, number] {
     const { n, e, s } = this.basis(chart.x, chart.y), u = dot(p, e), v = dot(p, s), across = Math.hypot(u, v), r = Math.atan2(across, dot(p, n)) * this.radius;
     return across ? [u / across * r, v / across * r] : [0, 0];
   }

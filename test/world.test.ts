@@ -36,7 +36,7 @@ test('objects are worlds: opened, drawn in, moved and deleted with everything in
   const { store, view, editor } = setup();
   const id = editor.addObject('tree', 400 + DEFAULT_ZOOM * 3, 300)!;
   near(store.object(id)!.x, 3);
-  editor.patchObject(id, { rotation: Math.PI / 2, scale: 2 });
+  editor.patchObject(id, { scale: 2 });
   assert.equal(editor.objectAt(400 + DEFAULT_ZOOM * 3.9, 300)?.id, id, 'scaled bounds are hit');
   assert.equal(editor.objectAt(400, 300), undefined);
   editor.open(id); view.pose = editor.poseFor(id);
@@ -73,7 +73,7 @@ test('.world files and packed operations round-trip', () => {
   editor.setTools({ tool: 'brush' });
   assert.ok(editor.begin(100, 100, 0.2)); for (let i = 1; i < 40; i++) editor.move(100 + i * 5, 100 + Math.sin(i / 3) * 40, 0.2 + i / 60); editor.end();
   editor.patchObject(ROOT, { name: 'a, "quoted" [world]', geometry: 'sphere', radius: 12, stats: 'rules:\n  luck: 3' });
-  const id = editor.addObject('box = 1')!; editor.patchObject(id, { stats: 'hp: 10', rotation: 0.5 }); editor.addLayer();
+  const id = editor.addObject('box = 1')!; editor.patchObject(id, { stats: 'hp: 10', scale: 0.5 }); editor.addLayer();
   editor.patchLayer(editor.layer!.id, { opacity: 0.5, locked: true, visible: false });
   const text = serializeWorld(store), { records, skipped } = parseWorld(text), copy = new WorldStore(records);
   assert.equal(skipped, 0); assert.equal(serializeWorld(copy), text);
@@ -148,13 +148,37 @@ test('simplify keeps ends and corners', () => {
   assert.equal(new WorldStore(emptyWorld('x')).root.name, 'x');
 });
 
-test('an object is placed, scaled and turned by its own center, wherever its drawing is', () => {
+test('an object is placed and scaled by its own center, wherever its drawing is', () => {
   const { store, view, editor } = setup(), id = editor.addObject('off center')!, layer = store.layersOf(id)[0].id, parent = store.object(id)!.parent!;
   store.apply([{ put: { kind: 'stroke', id: 'far', parent: layer, order: 1, x: 5, y: 2, step: 0.1, color: '#000000', size: 1, opacity: 1, points: [0, 0, 1, 10, 0, 1] } as unknown as StrokeRecord }]);
   assert.ok(store.bounds(id).x + store.bounds(id).width > 5, 'its drawing is off to the side');
   editor.patchObject(id, { x: 3, y: -1 });
   const center = () => { const [sx, sy] = screen(view, 3, -1), at = editor.toLocal(id, sx, sy)!; near(at[0], 0); near(at[1], 0); };
-  center(); editor.patchObject(id, { scale: 2.5, rotation: 1 }); center();
+  center(); editor.patchObject(id, { scale: 2.5 }); center();
   view.pose = editor.centerPose(id); { const at = editor.toLocal(id, 400, 300)!; near(at[0], 0); near(at[1], 0); } near(view.pose.x, 3); near(view.pose.y, -1);
   const before = view.pose, origin = editor.centerPose(parent); assert.deepEqual(view.pose, before, 'looking up a camera does not move it'); near(origin.x, 0); near(origin.y, 0);
+});
+
+test('changing parents keeps an object where and as large as it is', () => {
+  for (const geometry of ['plane', 'sphere'] as const) {
+    const { store, view, editor } = setup(); store.apply([{ put: { ...store.root, geometry } }]); view.setGeometry(geometry, store.root.radius); view.home();
+    const a = editor.addObject('a', 430, 310)!, b = editor.addObject('b', 380, 290)!;
+    editor.patchObject(a, { scale: 3 }); editor.patchObject(b, { scale: 0.5 });
+    const seen = () => { const frame = editor.frameOf(b)!, p = view.project(frame.chart, frame.m[4], frame.m[5]); return [p.x, p.y, editor.pixelsPerUnit(b)]; }, before = seen(), first = store.object(b);
+    const same = () => seen().forEach((value, i) => near(value, before[i], 1e-3));
+    assert.ok(editor.reparent(b, a)); assert.equal(store.object(b)!.parent, a); near(store.object(b)!.scale, 0.5 / 3); same();
+    assert.equal(editor.reparent(a, b), false, 'not into something inside it'); assert.equal(editor.reparent(a, a), false);
+    assert.ok(editor.reparent(b, ROOT)); assert.equal(store.object(b)!.parent, ROOT); near(store.object(b)!.scale, 0.5); same();
+    editor.undo(); editor.undo(); assert.deepEqual(store.object(b), first);
+  }
+});
+
+test('an object may be moved by whoever may edit it, and nesting stays within its limit', () => {
+  const { store, view, editor } = setup(), a = editor.addObject('a')!, b = editor.addObject('b', 700, 300)!;
+  editor.may = (object) => object === a;
+  assert.ok(editor.grab(a, 400, 300)); editor.move(...screen(view, 1, 1), 1); editor.end(); near(store.object(a)!.x, 1);
+  assert.equal(editor.grab(b, 700, 300), false);
+  const chain = (top: string, length: number) => { let last = top; for (let i = 0; i < length; i++) { store.apply([{ put: { ...store.object(a)!, id: `${top}-${i}`, parent: last } }]); last = `${top}-${i}`; } return last; };
+  const deep = chain(a, 20); chain(b, 15);
+  assert.equal(editor.reparent(b, deep), false); assert.ok(editor.reparent(b, `${a}-5`));
 });

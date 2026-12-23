@@ -3,6 +3,8 @@ import { pointInPolygon, strokeBounds } from '../vector/vector';
 import { applyMat, placementMat } from './view';
 import { emptyWorld, ROOT, rootRecord, type LayerRecord, type ObjectRecord, type StrokeRecord, type WorldOp, type WorldRecord } from './model';
 
+/** Levels of objects, the world included. */
+const MAX_DEPTH = 32;
 export const joinRect = (a: Rect | undefined, b: Rect): Rect => {
   if (!a) return b;
   const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
@@ -113,6 +115,8 @@ export class WorldStore {
     return path;
   }
 
+  /** How many levels of objects are inside an object. */
+  private depthOf(object: string): number { return this.objectsOf(object).reduce((most, child) => Math.max(most, 1 + this.depthOf(child.id)), 0); }
   /** Whether a record fits the tree as it is now. */
   valid(record: WorldRecord) {
     const existing = this.records.get(record.id);
@@ -121,7 +125,9 @@ export class WorldStore {
       if (record.id === ROOT) return record.parent === null;
       if (record.parent === null || !this.object(record.parent)) return false;
       const path = this.pathOf(record.parent);
-      return path.length < 32 && !path.some((item) => item.id === record.id);
+      // What is inside comes along, and has to fit too.
+      const depth = existing && existing.parent !== record.parent ? this.depthOf(record.id) : 0;
+      return path.length + depth < MAX_DEPTH && !path.some((item) => item.id === record.id);
     }
     return record.kind === 'layer' ? !!this.object(record.parent) : !!this.layer(record.parent);
   }

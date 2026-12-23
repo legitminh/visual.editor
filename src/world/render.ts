@@ -3,7 +3,7 @@ import { strokeOutline, type VectorStroke } from '../vector/vector';
 import { INK } from '../vector/shapes';
 import { chartOf, type Frame, type WorldEditor } from './editor';
 import { ROOT, type ObjectRecord, type StrokeRecord } from './model';
-import { applyMat, IDENTITY, matScale, mulMat, placementMat, spinMat, type Mat, type WorldView } from './view';
+import { applyMat, IDENTITY, matScale, mulMat, placementMat, scaleMat, type Mat, type WorldView } from './view';
 
 type Canvas2D = CanvasRenderingContext2D;
 interface Cached { path: Path2D; /** Same width all along: drawn as one line. */ even: boolean; reach: number; used: number }
@@ -18,6 +18,8 @@ export interface WorldRenderOptions {
   /** Show a dashed square around every object, not just the hovered one. */
   outlines: boolean;
   hover?: string;
+  /** A child of the open object to mark with a solid outline. */
+  selected?: string;
   peers: WorldPeer[];
 }
 /** Paths kept for strokes that have not been drawn lately. */
@@ -107,7 +109,7 @@ export class WorldRenderer {
     return frame ? { chart: frame.chart, m: mulMat(frame.m, [1, 0, 0, 1, item.x, item.y]) } : { chart: { x: item.x, y: item.y }, m: IDENTITY };
   }
   private childFrame(object: ObjectRecord, frame: Frame | undefined): Frame {
-    return frame ? { chart: frame.chart, m: mulMat(frame.m, placementMat(object)) } : { chart: chartOf(object, this.view.geometry), m: spinMat(object) };
+    return frame ? { chart: frame.chart, m: mulMat(frame.m, placementMat(object)) } : { chart: chartOf(object, this.view.geometry), m: scaleMat(object) };
   }
   /** An object's layers, then the objects in it. */
   private contents(target: Canvas2D, object: string, frame: Frame | undefined, dpr: number, depth: number, skip?: string) {
@@ -283,9 +285,10 @@ export class WorldRenderer {
       context.setLineDash([]); context.globalAlpha = alpha; context.beginPath(); context.moveTo(at.x - 8, at.y); context.lineTo(at.x + 8, at.y); context.moveTo(at.x, at.y - 8); context.lineTo(at.x, at.y + 8); context.stroke(); context.setLineDash([6, 5]);
     };
     if (open) center(open, 0.6);
-    for (const child of store.objectsOf(editor.active)) if (child.id === options.hover || options.outlines) {
-      const frame = this.childFrame(child, open), alpha = child.id === options.hover ? 0.9 : 0.35;
-      outline(child.id, frame, alpha); center(frame, alpha);
+    for (const child of store.objectsOf(editor.active)) if (child.id === options.hover || child.id === options.selected || options.outlines) {
+      const frame = this.childFrame(child, open), selected = child.id === options.selected, alpha = selected ? 1 : child.id === options.hover ? 0.9 : 0.35;
+      if (selected) { context.setLineDash([]); context.lineWidth = 2.5; }
+      outline(child.id, frame, alpha); context.lineWidth = 1.5; center(frame, alpha);
     }
     context.setLineDash([]);
     context.font = '600 13px system-ui, sans-serif'; context.textBaseline = 'middle';
