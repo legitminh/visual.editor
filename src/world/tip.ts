@@ -78,14 +78,14 @@ export function tipLevels(tip: StrokeTip, gamma: number, runs: readonly TipRun[]
   let most = 0;
   // Into the tip's own space, where it is a circle. Long changes of pressure are cut up, since coverage does not follow it evenly.
   const laid = runs.map((run) => {
-    const samples: { u: number; v: number; r: number; row: Float32Array }[] = [];
-    const add = (x: number, y: number, r: number, p: number) => {
+    const samples: { u: number; v: number; r: number; row: Float32Array; /** Put in between two of the stroke's own samples. */ between: boolean }[] = [];
+    const add = (x: number, y: number, r: number, p: number, between: boolean) => {
       const row = profileOf(tip, table!, feels ? Math.round(Math.pow(Math.max(0, Math.min(1, p)), gamma) * PRESSURES) : PRESSURES);
-      most = Math.max(most, row[0]); samples.push({ u: x * cos + y * sin, v: (y * cos - x * sin) / tip.ratio, r, row });
+      most = Math.max(most, row[0]); samples.push({ u: x * cos + y * sin, v: (y * cos - x * sin) / tip.ratio, r, row, between });
     };
     for (let i = 0; i < run.length; i += 4) {
       const parts = i && feels ? Math.max(1, Math.ceil(Math.abs(run[i + 3] - run[i - 1]) * levels)) : 1;
-      for (let part = 1; part <= parts; part++) { const t = part / parts, at = (k: number) => i ? run[i - 4 + k] + (run[i + k] - run[i - 4 + k]) * t : run[k]; add(at(0), at(1), at(2), at(3)); }
+      for (let part = 1; part <= parts; part++) { const t = part / parts, at = (k: number) => i ? run[i - 4 + k] + (run[i + k] - run[i - 4 + k]) * t : run[k]; add(at(0), at(1), at(2), at(3), part < parts); }
     }
     return samples;
   });
@@ -100,7 +100,14 @@ export function tipLevels(tip: StrokeTip, gamma: number, runs: readonly TipRun[]
     for (const samples of laid) {
       let circles: [number, number, number][] = [];
       const flush = () => { if (circles.length) outlines.push(outlineOf(circles)); circles = []; };
-      for (const { u, v, r } of samples) { const reach = reaches[index++]; if (reach > 0) circles.push([u, v, r * reach]); else flush(); }
+      let last = -1;
+      for (let i = 0; i < samples.length; i++, index++) {
+        const { u, v, r, between } = samples[i], reach = reaches[index];
+        if (reach <= 0) { flush(); last = -1; continue; }
+        // One in between that changes nothing about this outline is left out.
+        if (between && last > 0 && Math.abs(reach - last) < 0.01 && Math.abs(reaches[index + 1] - reach) < 0.01) continue;
+        circles.push([u, v, r * reach]); last = reach;
+      }
       flush();
     }
     if (!outlines.length) break;
@@ -118,6 +125,6 @@ export function tipSteps(tip: StrokeTip, diameter: number) {
   if (diameter < 1.5) return presses ? 6 : 1;
   if (diameter < 4) return presses ? 24 : 3;
   // Shades along a stroke show more than those across its edge.
-  const fade = diameter / 2 * (tip.flow < 1 || tip.flowPressure ? 1 : 1 - tip.hardness), needed = Math.max(fade / 1.5, presses ? 96 : 4);
-  return [6, 12, 24, 48].find((steps) => steps >= needed) ?? (presses ? 96 : 48);
+  const fade = diameter / 2 * (tip.flow < 1 || tip.flowPressure ? 1 : 1 - tip.hardness), needed = Math.max(fade / 1.5, presses ? 64 : 4);
+  return [6, 12, 24, 48].find((steps) => steps >= needed) ?? (presses ? 64 : 48);
 }
