@@ -271,21 +271,14 @@ export class WorldRenderer {
       each(rect.x, rect.x + rect.width, (x) => { context.moveTo(...at(x, rect.y)); context.lineTo(...at(x, rect.y + rect.height)); });
       each(rect.y, rect.y + rect.height, (y) => { context.moveTo(...at(rect.x, y)); context.lineTo(...at(rect.x + rect.width, y)); });
     } else if (view.geometry === 'sphere') {
-      // Only the part of the globe that is on the screen, `reach` radians around the middle.
-      const { radius } = view, half = Math.hypot(view.width, view.height) / 2 / (radius * view.zoom), reach = half < 1 ? Math.asin(half) : Math.PI / 2;
-      const middle = editor.toLocal(editor.active, view.width / 2, view.height / 2);
-      if (!middle) return;
-      const [x, y] = middle, point = (u: number, v: number) => frame ? view.project(frame.chart, ...applyMat(frame.m, u, v)) : view.project({ x: u, y: v }, 0, 0);
-      const across = (from: number, to: number, at: (t: number) => { x: number; y: number; visible: boolean }) => line(Array.from({ length: 49 }, (_, i) => at(from + (to - from) * i / 48)));
-      if (frame) {
-        const r = reach * radius / matScale(frame.m) * 1.3;
+      if (!frame) for (const points of view.globeLines()) line(points);
+      else {
+        // The open object's own flat grid, over the part of the globe that is on the screen, `reach` radians around the middle.
+        const { radius } = view, half = Math.hypot(view.width, view.height) / 2 / (radius * view.zoom), reach = half < 1 ? Math.asin(half) : Math.PI / 2, middle = editor.toLocal(editor.active, view.width / 2, view.height / 2);
+        if (!middle) return;
+        const [x, y] = middle, r = reach * radius / matScale(frame.m) * 1.3, point = (u: number, v: number) => view.project(frame.chart, ...applyMat(frame.m, u, v));
+        const across = (from: number, to: number, at: (t: number) => { x: number; y: number; visible: boolean }) => line(Array.from({ length: 49 }, (_, i) => at(from + (to - from) * i / 48)));
         each(x - r, x + r, (u) => across(y - r, y + r, (v) => point(u, v))); each(y - r, y + r, (v) => across(x - r, x + r, (u) => point(u, v)));
-      } else {
-        const pole = Math.PI / 2 * radius * 0.98, top = Math.max(-pole, y - reach * radius), bottom = Math.min(pole, y + reach * radius), narrow = Math.cos(y / radius), turn = Math.PI * 2 * radius;
-        const wide = (narrow > Math.sin(reach) ? Math.asin(Math.sin(reach) / narrow) : Math.PI) * radius;
-        // Around the back of the globe, x jumps from one end to the other.
-        for (const shift of [-turn, 0, turn]) each(Math.max(-turn / 2, x - wide + shift), Math.min(turn / 2, x + wide + shift), (u) => across(top, bottom, (v) => point(u, v)));
-        each(top, bottom, (v) => across(x - wide, x + wide, (u) => point(u, v)));
       }
     } else {
       const { x, y, height = 2 } = view.pose, reach = Math.min(150, Math.max(30, Math.ceil(height * 8))), cx = Math.round(x), cy = Math.round(y);

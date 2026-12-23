@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KRITA_BASIC_PACK, packRecord, pointInPolygon, radiusAt, RasterStroke, TiledSurface, tipLevels, tipOf, DEFAULT_ZOOM, emptyWorld, InputController, layerRecord, matchArea, growMask, packOp, parseWorld, ROOT, sanitizeOp, sanitizeRecord, serializeWorld, simplify, SizeGrid, traceMask, WorldEditor, WorldStore, WorldView, betweenPoses, type StrokeRecord, type WorldOp } from '../src/index';
+import { FACES, gridLines, nearestCorner, pointAt, squaresAcross, squaresTo, type Vec, KRITA_BASIC_PACK, packRecord, pointInPolygon, radiusAt, RasterStroke, TiledSurface, tipLevels, tipOf, DEFAULT_ZOOM, emptyWorld, InputController, layerRecord, matchArea, growMask, packOp, parseWorld, ROOT, sanitizeOp, sanitizeRecord, serializeWorld, simplify, SizeGrid, traceMask, WorldEditor, WorldStore, WorldView, betweenPoses, type StrokeRecord, type WorldOp } from '../src/index';
 
 const near = (a: number, b: number, by = 1e-6) => assert.ok(Math.abs(a - b) <= by, `${a} is not near ${b}`);
 function setup() {
@@ -246,4 +246,41 @@ test('brush kinds: a stroke keeps its tip, and its outlines match the dabs of th
   // Nonsense from outside is put in range or left out.
   const raw = packRecord(strokes(store)[0]); assert.equal((sanitizeRecord({ ...raw, tip: 'soft' }) as StrokeRecord).tip, undefined);
   assert.deepEqual((sanitizeRecord({ ...raw, tip: { hardness: -4, flow: NaN, ratio: 0, angle: 1e9, spacing: 0 } }) as StrokeRecord).tip, { hardness: 0, flow: 1, spacing: 0.02, ratio: 0.05, angle: 360 });
+});
+
+test('a globe is tiled with squares of nearly one size, and things snap to them', () => {
+  const across = squaresAcross(10), half = across / 2, angle = (a: Vec, b: Vec) => Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))), units = (a: Vec, b: Vec) => angle(a, b) * 10;
+  assert.equal(across, 16); for (const radius of [1, 3.3, 12, 1000]) assert.equal(squaresAcross(radius) % 2, 0);
+  let small = Infinity, large = 0; const corners = new Map<string, Vec>(), key = (p: Vec) => p.map((value) => Math.round(value * 1e6) + 0).join();
+  for (const face of FACES) for (let i = -half; i <= half; i++) for (let j = -half; j <= half; j++) {
+    const p = pointAt(face, i, j, across); corners.set(key(p), p); near(units(nearestCorner(p, across).point, p), 0, 1e-5);
+    if (i === half || j === half) continue;
+    // Area from the diagonals, which is close enough for squares this small.
+    const [q, r, s] = [pointAt(face, i + 1, j, across), pointAt(face, i + 1, j + 1, across), pointAt(face, i, j + 1, across)], d = p.map((value, k) => r[k] - value), e = q.map((value, k) => s[k] - value);
+    const area = Math.hypot(d[1] * e[2] - d[2] * e[1], d[2] * e[0] - d[0] * e[2], d[0] * e[1] - d[1] * e[0]) * 50; small = Math.min(small, area); large = Math.max(large, area);
+  }
+  // Without the tangent adjustment the largest square would be about five times the smallest.
+  assert.ok(large / small < 1.45, `${large / small}`); assert.ok(small > 0.65 && large < 1.05, `${small} ${large}`);
+  // Faces share their edges: 6 n² squares have 6 n² + 2 corners.
+  assert.equal(corners.size, 6 * across * across + 2);
+  // Counting squares over an edge and back.
+  for (const face of FACES) for (const [i, j] of [[3, -2], [half + 3, 2], [-half - 5, -4], [1, half + 6], [-2, -half - 1], [across, 1]]) { const p = pointAt(face, i, j, across), [u, v] = squaresTo(face, p, across); near(units(pointAt(face, u, v, across), p), 0, 1e-5); near(u, i, 1e-6); near(v, j, 1e-6); }
+  // Lines pass through the corners, stay within reach, and all of them are there when the whole globe is near.
+  const line = gridLines([0, 0, 1], Math.PI / 2, across, 0.05); for (const points of line) for (let i = 1; i < points.length; i++) assert.ok(angle(points[i - 1], points[i]) <= 0.0501);
+  const spot = pointAt(FACES[4], 5, -3, across), close = gridLines(spot, 0.25, across, 0.01); assert.ok(close.length > 5 && close.length < 40, `${close.length}`);
+  for (const points of close) for (const p of points) assert.ok(angle(p, spot) < 0.2501);
+  assert.equal(close.filter((points) => points.some((p, i) => i && angle(points[i - 1], spot) + angle(p, spot) <= angle(points[i - 1], p) + 2e-7)).length, 2);
+
+  const { store, view, editor } = setup(); store.apply([{ put: { ...store.root, geometry: 'sphere', radius: 10 } }]); view.setGeometry('sphere', 10); editor.setTools({ snap: true });
+  assert.deepEqual(editor.snapped([0.2, -0.3]), [0, 0]);
+  const vector = (x: number, y: number): Vec => [Math.cos(-y / 10) * Math.sin(x / 10), Math.sin(-y / 10), Math.cos(-y / 10) * Math.cos(x / 10)], off = ([x, y]: [number, number]) => { const p = vector(x, y); return units(nearestCorner(p, across).point, p); };
+  // Anywhere, poles included, objects go to a corner no further than half a square's diagonal, at any zoom.
+  for (const [x, y] of [[3.3, 1.7], [12, -9], [-29, 4], [7, 15.6], [0.4, -15.5]]) for (const zoom of [20, 300]) { view.pose = { x, y, zoom, angle: 0.3 }; const id = editor.addObject('a')!, at = store.object(id)!; near(off([at.x, at.y]), 0, 1e-5); assert.ok(units(vector(x, y), vector(at.x, at.y)) < 0.75); }
+  // A snapped rectangle runs along the squares, over the edge of a face too.
+  for (const [x, y] of [[0, 0], [8, 1], [3, -14]]) {
+    view.pose = { x, y, zoom: 60, angle: 0 }; editor.setTools({ tool: 'shape', shape: 'rectangle' }); draw(editor, [[330, 240], [500, 390]]);
+    const stroke = strokes(store).at(-1)!, spots: [number, number][] = []; for (let i = 0; i < stroke.points.length; i += 3) spots.push(view.fromChart(stroke, stroke.points[i], stroke.points[i + 1]));
+    assert.ok(spots.length >= 24); near(off(spots[0]), 0, 0.02); assert.ok(spots.filter((spot) => off(spot) < 0.02).length >= 6, 'it goes through corners');
+    for (const spot of spots) { const p = vector(...spot); assert.ok(gridLines(p, 0.003, across, 0.01).length > 0, 'every point is on a line'); }
+  }
 });

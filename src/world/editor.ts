@@ -100,8 +100,11 @@ export class WorldEditor {
    * It belongs to the place and never depends on the zoom.
    */
   get gridGap() { return this.active === ROOT ? 1 : 0.1; }
+  /** On the surface of a globe, whose squares are those of `globe.ts`. */
+  private get onGlobe() { return this.active === ROOT && this.view.geometry === 'sphere'; }
   /** The grid intersection nearest to a point of the open object. The grid starts at its center. */
   snapped([x, y]: readonly [number, number]): [number, number] {
+    if (this.onGlobe) return this.view.corner(x, y);
     const lines = Math.round(1 / this.gridGap), to = (value: number) => Math.round(value * lines) / lines + 0;
     return [to(x), to(y)];
   }
@@ -207,7 +210,17 @@ export class WorldEditor {
     let dx = to[0] - from[0], dy = to[1] - from[1];
     if (snap) {
       if (!end) return live;
-      const [x, y] = this.snapped(end), [u, v] = this.active === ROOT ? this.view.worldToChart(base, x, y) : [x - base.x, y - base.y];
+      const [x, y] = this.snapped(end);
+      if (this.onGlobe && tool === 'shape') {
+        // Along the squares, which bend with the globe: laid out in squares, with points close enough to follow them.
+        const bent = this.view.alongSquares(base, { x, y }, (di, dj) => {
+          const corners = shapePoints(shape, [0, 0], [di * 100, dj * 100]).map(([a, b]) => [a / 100, b / 100] as const), out = [corners[0]];
+          for (let i = 1; i < corners.length; i++) { const [ax, ay] = corners[i - 1], [bx, by] = corners[i], parts = Math.min(1000, Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) * 4))); for (let k = 1; k <= parts; k++) out.push([ax + (bx - ax) * k / parts, ay + (by - ay) * k / parts]); }
+          return out;
+        });
+        return { ...base, points: bent.flatMap(([u, v]) => [u, v, 1]), sizePressure: false, ...(this.tools.filled ? { fill: true, size: 0 } : {}) };
+      }
+      const [u, v] = this.active === ROOT ? this.view.worldToChart(base, x, y) : [x - base.x, y - base.y];
       dx = u * scale; dy = v * scale;
     }
     const corners = tool === 'line' ? [[0, 0], lineEnd([0, 0], [dx, dy], constrain)] : shapePoints(shape, [0, 0], [dx, dy]), points: number[] = [];

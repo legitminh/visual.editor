@@ -1,3 +1,4 @@
+import { dot, gridLines, mix, nearestCorner, pointAt, squaresAcross, squaresTo, unit, type Vec } from './globe';
 import type { ObjectRecord, WorldGeometry } from './model';
 
 /** An affine map in canvas order: x' = a·x + c·y + e, y' = b·x + d·y + f. */
@@ -15,10 +16,6 @@ export const matScale = (m: Mat) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]
 export const scaleMat = (o: Pick<ObjectRecord, 'scale'>): Mat => [o.scale, 0, 0, o.scale, 0, 0];
 export const placementMat = (o: Pick<ObjectRecord, 'x' | 'y' | 'scale'>): Mat => [o.scale, 0, 0, o.scale, o.x, o.y];
 
-type Vec = [number, number, number];
-const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const mix = (a: Vec, p: number, b: Vec, q: number, c: Vec, r: number): Vec => [a[0] * p + b[0] * q + c[0] * r, a[1] * p + b[1] * q + c[1] * r, a[2] * p + b[2] * q + c[2] * r];
-const unit = (a: Vec): Vec => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 const cross = (a: Vec, b: Vec): Vec => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 /**
@@ -118,6 +115,23 @@ export class WorldView {
   private facing(sx: number, sy: number): Vec | undefined {
     const k = this.radius * this.zoom, a = (sx - this.width / 2) / k, b = (sy - this.height / 2) / k, rest = 1 - a * a - b * b;
     return rest > 0 ? mix(this.e, a, this.s, b, this.n, Math.sqrt(rest)) : undefined;
+  }
+
+  /** The globe's intersection nearest to a world point. */
+  corner(x: number, y: number): [number, number] { const at = this.fromVector(nearestCorner(this.basis(x, y).n, squaresAcross(this.radius)).point); return [at[0] + 0, at[1] + 0]; }
+  /**
+   * Lay something out along the squares of the globe: `draw` gets how many squares there are between two intersections,
+   * and its points, in squares from the first, come back in that one's chart.
+   */
+  alongSquares(from: Chart, to: Chart, draw: (di: number, dj: number) => readonly (readonly [number, number])[]): [number, number][] {
+    const across = squaresAcross(this.radius), { face, i, j } = nearestCorner(this.basis(from.x, from.y).n, across), [u, v] = squaresTo(face, this.basis(to.x, to.y).n, across);
+    return draw(Math.round(u) - i, Math.round(v) - j).map(([di, dj]) => this.intoChart(from, pointAt(face, i + di, j + dj, across)));
+  }
+  /** The lines between the globe's squares that are on the screen. */
+  globeLines(): { x: number; y: number; visible: boolean }[][] {
+    const k = this.radius * this.zoom, half = Math.hypot(this.width, this.height) / 2 / k;
+    return gridLines(this.n, half < 1 ? Math.asin(half) : Math.PI / 2, squaresAcross(this.radius), Math.sqrt(2 / k))
+      .map((line) => line.map((p) => ({ x: this.width / 2 + k * dot(p, this.e), y: this.height / 2 + k * dot(p, this.s), visible: dot(p, this.n) > -1e-6 })));
   }
 
   // ---------------------------------------------------------------- maps
