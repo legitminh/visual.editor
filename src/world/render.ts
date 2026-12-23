@@ -341,11 +341,20 @@ const outlineInto = (path: Path2D, stroke: VectorStroke) => traceInto(path, stro
 function tipPaths(tip: StrokeTip, gamma: number, runs: readonly TipRun[], steps: number): TipPath[] {
   return tipLevels(tip, gamma, runs, steps).map(({ coverage, outlines }) => { const path = new Path2D(); for (const outline of outlines) traceInto(path, outline, tip); return { coverage, path }; });
 }
-/** Each outline lies inside the one before, and adds what is missing to its own coverage. */
+/**
+ * Each outline lies inside the one before, and adds what is missing to its own coverage. A canvas has 256 shades, so
+ * every addition is a whole number of them and what rounding leaves over goes to the next one.
+ */
 function fillTip(context: Canvas2D, levels: readonly TipPath[]) {
   const opacity = context.globalAlpha;
   let under = 0;
-  for (const { coverage, path } of levels) { const now = coverage * opacity; context.globalAlpha = Math.min(1, 1 - (1 - now) / (1 - under)); context.fill(path, 'nonzero'); under = Math.min(now, 0.9999); }
+  for (const { coverage, path } of levels) {
+    const add = Math.round((1 - (1 - Math.min(1, coverage * opacity)) / (1 - under)) * 255) / 255;
+    if (add <= 0) continue;
+    context.globalAlpha = add; context.fill(path, 'nonzero');
+    if (add >= 1) break;
+    under = 1 - (1 - under) * (1 - add);
+  }
 }
 function traceInto(path: Path2D, { circles, quads }: Outline, tip?: StrokeTip) {
   if (tip && tip.ratio < 1) {
