@@ -122,8 +122,9 @@ export function tipLevels(tip: StrokeTip, gamma: number, runs: readonly TipRun[]
 /** How many steps look smooth for a brush this wide on the screen, in device pixels. */
 export function tipSteps(tip: StrokeTip, diameter: number) {
   const presses = tip.opacityPressure || tip.flowPressure;
-  if (diameter < 1.5) return presses ? 6 : 1;
-  if (diameter < 4) return presses ? 24 : 3;
+  if (diameter < 1.5) return presses ? 2 : 1;
+  if (diameter < 4) return presses ? 10 : 3;
+  if (diameter < 10 && presses) return 24;
   // Shades along a stroke show more than those across its edge.
   const fade = diameter / 2 * (tip.flow < 1 || tip.flowPressure ? 1 : 1 - tip.hardness), needed = Math.max(fade / 1.5, presses ? 64 : 4);
   return [6, 12, 24, 48].find((steps) => steps >= needed) ?? (presses ? 64 : 48);

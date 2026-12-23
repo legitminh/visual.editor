@@ -190,7 +190,7 @@ export class WorldRenderer {
       if (stroke.fill) context.fill(cached.path, 'evenodd');
       else if (stroke.tip) {
         const steps = tipSteps(stroke.tip, wide);
-        if (!cached.tip || cached.tip.steps < steps || cached.tip.steps > steps * 4) {
+        if (!cached.tip || cached.tip.steps < steps || cached.tip.steps > steps * 2) {
           // A stroke being drawn still has every sample; it looks the same with the ones it will keep.
           const points = keep ? stroke.points : simplify(stroke.points, 0.25 / (scale * view.zoom), 3, [stroke.size]), run: number[] = [];
           for (let i = 0; i < points.length; i += 3) run.push(points[i], points[i + 1], radiusAt(stroke, points[i + 2]), points[i + 2]);
