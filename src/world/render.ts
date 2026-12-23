@@ -343,14 +343,16 @@ function tipPaths(tip: StrokeTip, gamma: number, runs: readonly TipRun[], steps:
 }
 /**
  * Each outline lies inside the one before, and adds what is missing to its own coverage. A canvas has 256 shades, so
- * every addition is a whole number of them and what rounding leaves over goes to the next one.
+ * every addition is a whole number of them, what rounding leaves over goes to the next one, and small additions wait
+ * for the next: the canvas rounds a little each time, which would darken a faint stroke drawn in many steps.
  */
+const LEAST = 6 / 255;
 function fillTip(context: Canvas2D, levels: readonly TipPath[]) {
   const opacity = context.globalAlpha;
   let under = 0;
-  for (const { coverage, path } of levels) {
+  for (const [index, { coverage, path }] of levels.entries()) {
     const add = Math.round((1 - (1 - Math.min(1, coverage * opacity)) / (1 - under)) * 255) / 255;
-    if (add <= 0) continue;
+    if (add <= 0 || (add < LEAST && index < levels.length - 1)) continue;
     context.globalAlpha = add; context.fill(path, 'nonzero');
     if (add >= 1) break;
     under = 1 - (1 - under) * (1 - add);
