@@ -49,7 +49,12 @@ A visual document is a **page folder**. The main file `name.visual` is plain tex
 * `\image_editor_config` holds the document's configuration: canvas size, history limits, palette. `\image_editor_state` records the user's choices (tool, colour, brushes, sizes, active layer, recent colours), so reopening a document picks up where the user left off.
 * The host decides how layer references resolve. Notework resolves them relative to the main file first, then by graph path or name.
 
-Raster layer files are PNGs cropped to their content. The crop offset is written as `x, y`, so a layer can be bigger than the canvas or offset from it. Vector layer files are SVGs any viewer can open. Each `<path>` keeps its raw `data-points` samples (x, y, pressure) and brush metadata so it can be edited again.
+Raster layer files are PNGs cropped to their content. The crop offset is written as `x, y`, so a layer can be bigger than the canvas or offset from it. Vector layer files are SVGs any viewer can open, kept small so long handwritten documents stay well under a megabyte. A finished stroke keeps only the samples its shape needs: Ramer–Douglas–Peucker over position and pen radius, at a strength the host sets with `VisualEditor.compression` (0 keeps every sample, 1 is strongest; `DEFAULT_COMPRESSION` is 0.9), and saving simplifies at the same strength, which leaves already simplified strokes unchanged. Each stroke is one `<path>` with only its non-default brush settings in `data-brush`:
+
+- A fixed-width stroke is its stroked centre line (`stroke`, `stroke-width`, round caps and joins from the group). The path data is an absolute move then relative lines, which are also its samples.
+- A pressure stroke is its filled outline, one closed path per run of overlapping sample circles (miter points where they stay within a tenth of a pixel of the round join, new runs at sharper joints, all wound alike for the nonzero rule). Its samples are in `data-samples`: the first absolute, the rest relative (x, y, pressure).
+
+Coordinates are written to a tenth of a pixel, stroke ids exist only in memory, and files with absolute `data-points` from earlier versions still open.
 
 ## Raster engine (`src/raster`)
 

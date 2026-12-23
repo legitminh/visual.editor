@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseDocument, serializeDocument, TiledSurface, RasterStroke, defaultBrush, TILE, encodePng, decodePng, VisualEditor,
-  importBrush, serializeBrush, parseBrush, kritaBasicFiles, InputController, fromPointerEvents, type RawPointer, History, polygonMask,
+  DEFAULT_COMPRESSION, simplifyStroke, simplifyTolerance, strokeInPolygon, importBrush, serializeBrush, parseBrush, kritaBasicFiles, InputController, fromPointerEvents, type RawPointer, History, polygonMask,
   parseVector, serializeVector, VectorLayerData, readPngText, isFolder, ROOT_ID, type BlendMode, type LayerEntry, type DocFolder, type Folder
 } from '../src/index';
 
@@ -167,8 +167,67 @@ test('vector layers serialize to SVG and parse back', () => {
   const layer = new VectorLayerData();
   layer.strokes.push({ id: 'a', points: [1, 2, 0.5, 30, 40, 1], color: '#ff0000', size: 6, minSize: 0.2, sizePressure: true, opacity: 0.8, pressureGamma: 1 });
   const svg = serializeVector(layer, 100, 100);
-  assert.match(svg, /<path id="a" fill="#ff0000" fill-opacity="0.8"/);
-  assert.deepEqual(parseVector(svg).strokes, layer.strokes);
+  assert.match(svg, /<path fill="#ff0000" fill-opacity="0.8"/);
+  assert.deepEqual(parseVector(svg).strokes.map(({ id, ...stroke }) => stroke), layer.strokes.map(({ id, ...stroke }) => stroke));
+});
+
+test('strokes are simplified at the host\'s compression, stay put when simplified again, and save compactly', () => {
+  // A slow, wobbly handwritten loop sampled every quarter pixel, with and without pen pressure.
+  const samples: number[] = [];
+  for (let i = 0; i <= 4000; i++) {
+    const t = i / 4000 * Math.PI * 6;
+    samples.push(200 + 60 * Math.cos(t) + t * 8 + Math.sin(i * 1.7) * 0.05, 150 + 40 * Math.sin(t), 0.4 + 0.5 * Math.abs(Math.sin(t / 3)));
+  }
+  const pen = { id: 'p', points: samples, color: 'currentColor', size: 3, minSize: 1, sizePressure: false, opacity: 1, pressureGamma: 1 };
+  const brush = { ...pen, id: 'b', size: 8, minSize: 0.2, sizePressure: true };
+  const strong = simplifyStroke(pen), light = simplifyStroke(pen, 0.3);
+  assert.ok(strong.points.length < samples.length / 25, `${strong.points.length / 3} samples kept`);
+  assert.ok(light.points.length > strong.points.length);
+  assert.deepEqual(simplifyStroke(strong).points, strong.points, 'simplifying is idempotent');
+  assert.equal(simplifyStroke(pen, 0).points.length, samples.length, 'no compression keeps every sample');
+  // Every original sample lies within the tolerance of the simplified line.
+  const tolerance = simplifyTolerance(DEFAULT_COMPRESSION, pen.size) + 0.1;
+  for (let i = 0; i < samples.length; i += 3) {
+    let best = Infinity;
+    for (let j = 3; j < strong.points.length; j += 3) {
+      const [ax, ay, bx, by] = [strong.points[j - 3], strong.points[j - 2], strong.points[j], strong.points[j + 1]];
+      const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((samples[i] - ax) * dx + (samples[i + 1] - ay) * dy) / (dx * dx + dy * dy || 1)));
+      best = Math.min(best, Math.hypot(samples[i] - ax - t * dx, samples[i + 1] - ay - t * dy));
+    }
+    assert.ok(best <= tolerance, `sample ${i / 3} strays ${best}`);
+  }
+  const layer = new VectorLayerData();
+  layer.strokes.push(pen, brush, { ...pen, id: 'dot', points: [5, 5, 1], opacity: 0.5 });
+  const svg = serializeVector(layer, 1024, 512);
+  assert.ok(svg.length < 5000, `${svg.length} bytes`);
+  const [penBack, brushBack, dotBack] = parseVector(svg).strokes.map(({ id, ...stroke }) => stroke);
+  assert.deepEqual(penBack, (({ id, ...stroke }) => stroke)(strong));
+  assert.deepEqual(brushBack, (({ id, ...stroke }) => stroke)(simplifyStroke(brush)));
+  assert.deepEqual(dotBack.points, [5, 5, 1]);
+  assert.equal(dotBack.opacity, 0.5);
+  assert.equal(serializeVector(parseVector(svg), 1024, 512), svg, 'saving again changes nothing');
+});
+
+test('a lasso selects a simplified straight stroke only when its whole length is inside', () => {
+  // A U-shaped lasso: both ends of the crossing line are inside, its middle passes through the notch.
+  const lasso: [number, number][] = [[0, 0], [100, 0], [100, 100], [60, 100], [60, 30], [40, 30], [40, 100], [0, 100]];
+  const line = (points: number[]) => ({ id: 'l', points, color: '#000000', size: 2, minSize: 1, sizePressure: false, opacity: 1, pressureGamma: 1 });
+  assert.equal(strokeInPolygon(line([10, 50, 1, 90, 50, 1]), lasso), false);
+  assert.equal(strokeInPolygon(line([10, 10, 1, 90, 10, 1]), lasso), true);
+  assert.equal(strokeInPolygon(line([]), lasso), false);
+});
+
+test('a finished freehand stroke is simplified at the editor\'s compression', () => {
+  const draw = (compression: number) => {
+    const editor = VisualEditor.vectorPage('page', 400, 400, []);
+    editor.compression = compression;
+    editor.beginStroke(10, 10, 1, 'brush');
+    for (let i = 1; i <= 400; i++) editor.strokeTo(10 + i * 0.5, 10 + i * 0.25, 1);
+    editor.endStroke();
+    return editor.layers[0].vector!.strokes[0].points.length / 3;
+  };
+  assert.equal(draw(DEFAULT_COMPRESSION), 2, 'a straight line keeps its ends');
+  assert.equal(draw(0), 401);
 });
 
 test('input: two-finger tap undoes, three-finger tap redoes, palm touches after pen are ignored, second finger cancels stroke', () => {
@@ -599,8 +658,9 @@ test('highlighter, line and shape draw fixed-width strokes on raster and vector 
   assert.deepEqual(editor.state.recentColors, ['#ffd43b'], 'ink is not a recent color');
 
   const svg = serializeVector(vector, 400, 300);
-  assert.match(svg, /fill="currentColor"/);
+  assert.match(svg, /<path stroke="currentColor" stroke-width="6" data-brush="min:1" d="M10 10l90 0"\/>/);
   assert.equal(parseVector(svg).strokes[0].color, 'currentColor');
+  assert.deepEqual(parseVector(svg).strokes.map((stroke) => [stroke.points, stroke.opacity]), vector.strokes.map((stroke) => [stroke.points, stroke.opacity]));
   const reopened = parseDocument(editor.serialize());
   assert.equal(reopened.state.shape, 'square');
   assert.deepEqual(reopened.state.paints?.line, { size: 6, opacity: 1, color: 'currentColor' });

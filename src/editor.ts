@@ -10,7 +10,7 @@ import { clearMasked, extractMasked, stampImage } from './raster/selection';
 import { TiledSurface, TileRecorder, unionRect, type Rect, type RGBAImage } from './raster/surface';
 import { applyMatrix, isConvex, quadBounds, rectQuad, rectToQuad, warpImage, type Matrix3, type Quad } from './transform/homography';
 import { INK, defaultPaint, isPaintTool, lineEnd, shapePoints, type PaintSettings, type PaintTool } from './vector/shapes';
-import { strokeId, appendPoint, hitsStroke, isVectorFile, newStroke, parseVector, pointInPolygon, replaceStrokes, serializeVector, strokeBounds, VectorLayerData, type VectorStroke } from './vector/vector';
+import { DEFAULT_COMPRESSION, simplifyStroke, strokeId, appendPoint, hitsStroke, isVectorFile, newStroke, parseVector, strokeInPolygon, replaceStrokes, serializeVector, strokeBounds, VectorLayerData, type VectorStroke } from './vector/vector';
 
 export interface Layer {
   id: string;
@@ -135,6 +135,8 @@ export class VisualEditor {
   private savedSignature = '';
   /** When false (flat images), tool/colour choices do not make the document dirty. */
   persistState = true;
+  /** How strongly vector strokes are simplified when finished and saved, 0 (every sample) to 1 (strongest). */
+  compression = DEFAULT_COMPRESSION;
   private names: Set<string>;
 
   private constructor(public doc: VisualDocument, public base: string, existing: Iterable<string> = []) {
@@ -519,8 +521,10 @@ export class VisualEditor {
     let recorded: boolean;
     if (stroke.raster) recorded = this.record(stroke.raster.finish(), 'content');
     else {
-      const vector = stroke.layer.vector!, after = vector.strokes;
+      const vector = stroke.layer.vector!;
       if (stroke.erased && !stroke.erased.size) return false;
+      // A finished freehand stroke keeps only the samples its shape needs; lines and shapes are already minimal.
+      const after = stroke.vector && !stroke.figure ? vector.strokes.map((item) => item === stroke.vector ? simplifyStroke(item, this.compression) : item) : vector.strokes;
       vector.strokes = stroke.vectorBefore!;
       recorded = this.record(replaceStrokes(vector, after, stroke.erased ? 'erase strokes' : 'add stroke'), 'content');
     }
@@ -553,11 +557,8 @@ export class VisualEditor {
       const clip = polygonMask(path, { x: 0, y: 0, width: this.width, height: this.height });
       if (clip) this.selection = { layerId: layer.id, path, rect: clip.rect, clip };
     } else if (layer.vector) {
-      const ids = new Set(layer.vector.strokes.filter((stroke) => {
-        // Only strokes entirely inside the lasso are selected.
-        for (let i = 0; i < stroke.points.length; i += 3) if (!pointInPolygon(stroke.points[i], stroke.points[i + 1], path)) return false;
-        return stroke.points.length > 0;
-      }).map((stroke) => stroke.id));
+      // Only strokes entirely inside the lasso are selected.
+      const ids = new Set(layer.vector.strokes.filter((stroke) => strokeInPolygon(stroke, path)).map((stroke) => stroke.id));
       if (ids.size) {
         const rect = layer.vector.strokes.filter((stroke) => ids.has(stroke.id)).map(strokeBounds).reduce((a, b) => unite(a, b));
         this.selection = { layerId: layer.id, path, rect, strokeIds: ids };
@@ -578,7 +579,7 @@ export class VisualEditor {
         if (item.missing || this.isLocked(item.id) || !this.isShown(item.id)) continue;
         if (item.raster) { const clip = polygonMask(selection.path); const command = clip && clearMasked(item.raster, clip).command('clear selection'); if (command) commands.push(command); }
         else if (item.vector) {
-          const inside = (stroke: VectorStroke) => { for (let i = 0; i < stroke.points.length; i += 3) if (!pointInPolygon(stroke.points[i], stroke.points[i + 1], selection.path)) return false; return stroke.points.length > 0; };
+          const inside = (stroke: VectorStroke) => strokeInPolygon(stroke, selection.path);
           if (item.vector.strokes.some(inside)) commands.push(replaceStrokes(item.vector, item.vector.strokes.filter((stroke) => !inside(stroke)), 'delete strokes'));
         }
       }
@@ -623,11 +624,7 @@ export class VisualEditor {
         from = unionRect(from, clip.rect);
       } else if (layer.vector) {
         const before = layer.vector.strokes;
-        const inside = (stroke: VectorStroke) => {
-          if (!selection) return true;
-          for (let i = 0; i < stroke.points.length; i += 3) if (!pointInPolygon(stroke.points[i], stroke.points[i + 1], selection.path)) return false;
-          return true;
-        };
+        const inside = (stroke: VectorStroke) => !selection || !stroke.points.length || strokeInPolygon(stroke, selection.path);
         const strokes = before.filter(inside);
         if (!strokes.length) continue;
         const rect = strokes.map(strokeBounds).reduce((a, b) => unite(a, b));
@@ -922,7 +919,7 @@ export class VisualEditor {
         files.push({ name: layer.entry.file, kind: 'raster', data: await encodePng(layer.raster.read(bounds)) });
       } else if (layer.vector) {
         layer.entry = { ...layer.entry, x: 0, y: 0 };
-        files.push({ name: layer.entry.file, kind: 'vector', data: serializeVector(layer.vector, this.width, this.height) });
+        files.push({ name: layer.entry.file, kind: 'vector', data: serializeVector(layer.vector, this.width, this.height, this.compression) });
       }
     }
     for (const reference of this.references) {
@@ -946,7 +943,7 @@ export class VisualEditor {
         files.push({ name: layer.entry.file, kind: 'raster', data: await encodePng(layer.raster.read(bounds)) });
       } else if (layer.vector) {
         offsets.set(layer, { x: 0, y: 0 });
-        files.push({ name: layer.entry.file, kind: 'vector', data: serializeVector(layer.vector, this.width, this.height) });
+        files.push({ name: layer.entry.file, kind: 'vector', data: serializeVector(layer.vector, this.width, this.height, this.compression) });
       }
     }
     for (const reference of this.references) if (reference.blob && !reference.missing)
