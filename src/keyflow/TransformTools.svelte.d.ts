@@ -8,6 +8,8 @@ export interface TransformToolsProps {
   snap?: boolean;
   /** Whether the selection can be scaled in one direction only. */
   stretch?: boolean;
+  /** Whether it has its keys (the default), where several editors share the screen. */
+  registered?: boolean;
   onturn: (angle: number) => void;
   onsize: (axis: TransformAxis, up: boolean) => void;
   onreset: () => void;
