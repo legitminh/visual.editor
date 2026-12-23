@@ -84,7 +84,7 @@ export function tipLevels(tip: StrokeTip, gamma: number, runs: readonly TipRun[]
       most = Math.max(most, row[0]); samples.push({ u: x * cos + y * sin, v: (y * cos - x * sin) / tip.ratio, r, row });
     };
     for (let i = 0; i < run.length; i += 4) {
-      const parts = i && feels ? Math.max(1, Math.ceil(Math.abs(run[i + 3] - run[i - 1]) * Math.min(24, levels))) : 1;
+      const parts = i && feels ? Math.max(1, Math.ceil(Math.abs(run[i + 3] - run[i - 1]) * levels)) : 1;
       for (let part = 1; part <= parts; part++) { const t = part / parts, at = (k: number) => i ? run[i - 4 + k] + (run[i + k] - run[i - 4 + k]) * t : run[k]; add(at(0), at(1), at(2), at(3)); }
     }
     return samples;
@@ -114,8 +114,10 @@ export function tipLevels(tip: StrokeTip, gamma: number, runs: readonly TipRun[]
 }
 /** How many steps look smooth for a brush this wide on the screen, in device pixels. */
 export function tipSteps(tip: StrokeTip, diameter: number) {
-  if (diameter < 1.5) return 1;
-  if (diameter < 4) return 3;
-  const fade = diameter / 2 * (tip.flow < 1 || tip.flowPressure ? 1 : 1 - tip.hardness), needed = Math.max(fade / 1.5, tip.opacityPressure || tip.flowPressure ? 24 : 4);
-  return [6, 12, 24, 48].find((steps) => steps >= needed) ?? 48;
+  const presses = tip.opacityPressure || tip.flowPressure;
+  if (diameter < 1.5) return presses ? 6 : 1;
+  if (diameter < 4) return presses ? 24 : 3;
+  // Shades along a stroke show more than those across its edge.
+  const fade = diameter / 2 * (tip.flow < 1 || tip.flowPressure ? 1 : 1 - tip.hardness), needed = Math.max(fade / 1.5, presses ? 96 : 4);
+  return [6, 12, 24, 48].find((steps) => steps >= needed) ?? (presses ? 96 : 48);
 }
