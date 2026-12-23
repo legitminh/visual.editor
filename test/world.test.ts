@@ -182,3 +182,22 @@ test('an object may be moved by whoever may edit it, and nesting stays within it
   const deep = chain(a, 20); chain(b, 15);
   assert.equal(editor.reparent(b, deep), false); assert.ok(editor.reparent(b, `${a}-5`));
 });
+
+test('with snapping on, moved objects and shapes go to grid intersections of the open object', () => {
+  const { store, view, editor } = setup(), near2 = (at: number[], to: number[]) => at.forEach((value, i) => near(value, to[i], 1e-6)), id = editor.addObject('a', 417, 309)!;
+  const at = () => { const { x, y } = store.object(id)!; return [x, y]; };
+  const drag = (dx: number, dy: number) => { assert.ok(editor.grab(id, 417, 309)); editor.move(417 + dx, 309 + dy, 1); editor.end(); };
+  drag(60, 0); near(at()[0], 77 / DEFAULT_ZOOM, 1e-6); editor.undo();
+  editor.setTools({ snap: true }); assert.equal(editor.gridPower, 0);
+  drag(60, 70); assert.deepEqual(at(), [1, 1]);
+  // Shapes: both ends, whichever way the view is turned.
+  const box = () => { const stroke = strokes(store).at(-1)!, b = store.strokeBox(stroke), half = stroke.size / 2; return [b.x + half, b.y + half, b.x + b.width - half, b.y + b.height - half]; };
+  editor.setTools({ tool: 'shape', shape: 'rectangle', filled: true }); draw(editor, [[395, 310], [520, 440]]);
+  { const [x0, y0, x1, y1] = box(); near2([x0, y0, x1, y1], [0, 0, 2, 2]); }
+  view.pose = { ...view.pose, angle: 0.4 }; draw(editor, [[...screen(view, -3.2, 1.1)], [...screen(view, -0.9, 3.8)]]); near2(box(), [-3, 1, -1, 4]);
+  editor.setTools({ snap: false }); draw(editor, [[...screen(view, 0.3, 0.3)], [...screen(view, 1.3, 0.8)]]); assert.ok(Math.abs(box()[0] % 1) > 0.05);
+  // A shape smaller than the grid leaves nothing.
+  editor.setTools({ snap: true }); { const count = strokes(store).length; draw(editor, [[...screen(view, 5.1, 5.1)], [...screen(view, 5.3, 5.3)]]); assert.equal(strokes(store).length, count); }
+  // Inside an object the grid is its own, and finer when there is room for it.
+  editor.open(id); view.pose = editor.poseFor(id); assert.equal(editor.gridPower, -1); assert.deepEqual(editor.snapped([0.27, -0.04]), [0.3, 0]);
+});

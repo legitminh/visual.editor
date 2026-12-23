@@ -238,22 +238,36 @@ export class WorldRenderer {
   private grid(context: Canvas2D) {
     const { view } = this, line = (points: { x: number; y: number; visible: boolean }[]) => { let on = false; for (const p of points) { if (!p.visible) { on = false; continue; } if (on) context.lineTo(p.x, p.y); else context.moveTo(p.x, p.y); on = true; } };
     context.beginPath(); context.globalAlpha = 0.08;
+    // The grid belongs to the open object and starts at its center.
+    const { editor } = this, frame = view.geometry === 'space' ? undefined : editor.frameOf(editor.active), power = editor.gridPower, gap = 10 ** power;
+    const each = (from: number, to: number, draw: (at: number) => void) => { for (let i = Math.ceil(from / gap); i <= Math.floor(to / gap); i++) draw(i * gap); };
     if (view.geometry === 'plane') {
-      // Lines a power of ten apart, the finest at least 24 px from each other.
-      const gap = 10 ** Math.ceil(Math.log10(24 / view.zoom)), rect = this.visibleRect(undefined)!, { m } = view.matrix({ x: 0, y: 0 })!;
-      const { x, y, zoom } = view.pose, far = Math.max(Math.abs(x), Math.abs(y)) * zoom > 1e14;
-      if (far) return;
+      const rect = this.visibleRect(frame)!, { m: base } = view.matrix(frame?.chart ?? { x: 0, y: 0 })!, m = frame ? mulMat(base, frame.m) : base;
+      if (Math.max(Math.abs(rect.x), Math.abs(rect.y)) / gap > 1e13) return;
       const at = (px: number, py: number) => applyMat(m, px, py);
-      for (let i = Math.floor(rect.x / gap); i <= Math.ceil((rect.x + rect.width) / gap); i++) { context.moveTo(...at(i * gap, rect.y)); context.lineTo(...at(i * gap, rect.y + rect.height)); }
-      for (let i = Math.floor(rect.y / gap); i <= Math.ceil((rect.y + rect.height) / gap); i++) { context.moveTo(...at(rect.x, i * gap)); context.lineTo(...at(rect.x + rect.width, i * gap)); }
+      each(rect.x, rect.x + rect.width, (x) => { context.moveTo(...at(x, rect.y)); context.lineTo(...at(x, rect.y + rect.height)); });
+      each(rect.y, rect.y + rect.height, (y) => { context.moveTo(...at(rect.x, y)); context.lineTo(...at(rect.x + rect.width, y)); });
     } else if (view.geometry === 'sphere') {
-      const quarter = Math.PI / 2 * view.radius, points = (at: (t: number) => [number, number]) => Array.from({ length: 73 }, (_, i) => { const [x, y] = at(i / 72); return view.project({ x, y }, 0, 0); });
-      for (let i = 0; i < 24; i++) line(points((t) => [i * quarter / 6, (t * 2 - 1) * quarter * 0.98]));
-      for (let i = -5; i <= 5; i++) line(points((t) => [t * quarter * 4, i * quarter / 6]));
+      // Only the part of the globe that is on the screen, `reach` radians around the middle.
+      const { radius } = view, half = Math.hypot(view.width, view.height) / 2 / (radius * view.zoom), reach = half < 1 ? Math.asin(half) : Math.PI / 2;
+      const middle = editor.toLocal(editor.active, view.width / 2, view.height / 2);
+      if (!middle) return;
+      const [x, y] = middle, point = (u: number, v: number) => frame ? view.project(frame.chart, ...applyMat(frame.m, u, v)) : view.project({ x: u, y: v }, 0, 0);
+      const across = (from: number, to: number, at: (t: number) => { x: number; y: number; visible: boolean }) => line(Array.from({ length: 49 }, (_, i) => at(from + (to - from) * i / 48)));
+      if (frame) {
+        const r = reach * radius / matScale(frame.m) * 1.3;
+        each(x - r, x + r, (u) => across(y - r, y + r, (v) => point(u, v))); each(y - r, y + r, (v) => across(x - r, x + r, (u) => point(u, v)));
+      } else {
+        const pole = Math.PI / 2 * radius * 0.98, top = Math.max(-pole, y - reach * radius), bottom = Math.min(pole, y + reach * radius), narrow = Math.cos(y / radius), turn = Math.PI * 2 * radius;
+        const wide = (narrow > Math.sin(reach) ? Math.asin(Math.sin(reach) / narrow) : Math.PI) * radius;
+        // Around the back of the globe, x jumps from one end to the other.
+        for (const shift of [-turn, 0, turn]) each(Math.max(-turn / 2, x - wide + shift), Math.min(turn / 2, x + wide + shift), (u) => across(top, bottom, (v) => point(u, v)));
+        each(top, bottom, (v) => across(x - wide, x + wide, (u) => point(u, v)));
+      }
     } else {
-      const { x, y, height = 2 } = view.pose, gap = 10 ** Math.max(0, Math.ceil(Math.log10(height / 4))), cx = Math.round(x / gap), cy = Math.round(y / gap);
-      const points = (at: (t: number) => [number, number]) => Array.from({ length: 41 }, (_, i) => view.look(...at((i - 20) * gap * 1.5), 0));
-      for (let i = -30; i <= 30; i++) { line(points((t) => [(cx + i) * gap, cy * gap + t])); line(points((t) => [cx * gap + t, (cy + i) * gap])); }
+      const { x, y, height = 2 } = view.pose, wide = 10 ** Math.max(0, Math.ceil(Math.log10(height / 4))), cx = Math.round(x / wide), cy = Math.round(y / wide);
+      const points = (at: (t: number) => [number, number]) => Array.from({ length: 41 }, (_, i) => view.look(...at((i - 20) * wide * 1.5), 0));
+      for (let i = -30; i <= 30; i++) { line(points((t) => [(cx + i) * wide, cy * wide + t])); line(points((t) => [cx * wide + t, (cy + i) * wide])); }
     }
     context.stroke();
     const origin = view.geometry === 'space' ? view.look(0, 0, 0) : view.project({ x: 0, y: 0 }, 0, 0);

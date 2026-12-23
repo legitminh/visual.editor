@@ -9,8 +9,10 @@ import { applyMat, invertMat, matScale, mulMat, placementMat, scaleMat, type Cha
 export type WorldTool = 'select' | 'brush' | 'highlighter' | 'eraser' | 'line' | 'shape' | 'fill' | 'eyedropper';
 export const DRAWING_TOOLS: readonly WorldTool[] = ['brush', 'highlighter', 'eraser', 'line', 'shape', 'fill'];
 /** Sizes are in screen pixels, so a brush draws as it looks at any zoom. */
-export interface WorldToolState { tool: WorldTool; color: string; size: number; opacity: number; eraserSize: number; shape: ShapeKind; filled: boolean; pressure: boolean }
-export const defaultTools = (): WorldToolState => ({ tool: 'select', color: '#202733', size: 6, opacity: 1, eraserSize: 24, shape: 'rectangle', filled: false, pressure: true });
+export interface WorldToolState { tool: WorldTool; color: string; size: number; opacity: number; eraserSize: number; shape: ShapeKind; filled: boolean; pressure: boolean;
+  /** Whether moved objects, lines and shapes go to the nearest grid intersection. */
+  snap: boolean }
+export const defaultTools = (): WorldToolState => ({ tool: 'select', color: '#202733', size: 6, opacity: 1, eraserSize: 24, shape: 'rectangle', filled: false, pressure: true, snap: false });
 
 /** Where an object's coordinates are: a chart of the world, and the map from the object into that chart. */
 export interface Frame { chart: Chart; m: Mat }
@@ -86,6 +88,16 @@ export class WorldEditor {
   }
   /** Screen pixels per unit inside an object. */
   pixelsPerUnit(object = this.active) { const frame = this.frameOf(object); return this.view.zoom * (frame ? matScale(frame.m) : 1); }
+  /**
+   * The space between grid lines in the open object: one unit at the normal zoom, and ten times more or less whenever
+   * lines would be closer than 24 px or a finer grid would fit. Given as a power of ten.
+   */
+  get gridPower() { return Math.ceil(Math.log10(24 / this.pixelsPerUnit()) - 1e-9) || 0; }
+  /** The grid intersection nearest to a point of the open object. The grid starts at its center. */
+  snapped([x, y]: readonly [number, number]): [number, number] {
+    const power = this.gridPower, by = 10 ** Math.abs(power), to = (value: number) => (power < 0 ? Math.round(value * by) / by : Math.round(value / by) * by) + 0;
+    return [to(x), to(y)];
+  }
   /** A screen point relative to an anchor in the open object. */
   private relative(anchor: { x: number; y: number }, sx: number, sy: number): [number, number] | undefined {
     if (this.active === ROOT) return this.view.toChart(anchor, sx, sy);
@@ -164,12 +176,12 @@ export class WorldEditor {
     this.emit('live');
     return true;
   }
-  move(sx: number, sy: number, pressure: number, snap = false) {
+  move(sx: number, sy: number, pressure: number, constrain = false) {
     const { gesture, live } = this;
     if (gesture?.kind === 'move') { this.dragTo(sx, sy); return; }
     if (gesture?.kind === 'erase') { this.eraseTo(sx, sy); return; }
     if (!gesture || !live) return;
-    if (gesture.kind === 'figure') { this.live = this.figure(live, gesture.origin, [sx, sy], snap); this.emit('live'); return; }
+    if (gesture.kind === 'figure') { this.live = this.figure(live, gesture.origin, [sx, sy], constrain); this.emit('live'); return; }
     const at = this.relative(live, sx, sy);
     if (!at) return;
     const { points } = live, n = points.length, near = 0.5 / this.pixelsPerUnit();
@@ -178,13 +190,20 @@ export class WorldEditor {
     this.live = { ...live };
     this.emit('live');
   }
-  /** Lines and shapes are laid out in screen pixels, then brought into the world. */
-  private figure(live: StrokeRecord, from: [number, number], to: [number, number], snap: boolean): StrokeRecord {
-    const filled = this.tools.tool === 'shape' && this.tools.filled, corners = this.tools.tool === 'line' ? [[0, 0], lineEnd([0, 0], [to[0] - from[0], to[1] - from[1]], snap)]
-      : shapePoints(this.tools.shape, [0, 0], [to[0] - from[0], to[1] - from[1]]);
-    const points: number[] = [];
-    for (const [x, y] of corners) { const at = this.relative(live, from[0] + x, from[1] + y); if (at) points.push(at[0], at[1], 1); }
-    return points.length ? { ...live, points, sizePressure: false, ...(filled ? { fill: true, size: 0 } : {}) } : live;
+  /** Lines and shapes are laid out in screen pixels, then brought into the world. Snapped ones are laid out along the grid. */
+  private figure(live: StrokeRecord, from: [number, number], to: [number, number], constrain: boolean): StrokeRecord {
+    const { tool, shape, snap } = this.tools, start = this.toLocal(this.active, ...from), end = this.toLocal(this.active, ...to);
+    if (!start) return live;
+    const anchor = snap ? this.snapped(start) : [round(start[0], live.step), round(start[1], live.step)], base = { ...live, x: anchor[0], y: anchor[1] }, scale = this.pixelsPerUnit();
+    let dx = to[0] - from[0], dy = to[1] - from[1];
+    if (snap) {
+      if (!end) return live;
+      const [x, y] = this.snapped(end), [u, v] = this.active === ROOT ? this.view.worldToChart(base, x, y) : [x - base.x, y - base.y];
+      dx = u * scale; dy = v * scale;
+    }
+    const corners = tool === 'line' ? [[0, 0], lineEnd([0, 0], [dx, dy], constrain)] : shapePoints(shape, [0, 0], [dx, dy]), points: number[] = [];
+    for (const [x, y] of corners) { const at = snap ? [x / scale, y / scale] : this.relative(base, from[0] + x, from[1] + y); if (at) points.push(at[0], at[1], 1); }
+    return points.length ? { ...base, points, sizePressure: false, ...(tool === 'shape' && this.tools.filled ? { fill: true, size: 0 } : {}) } : live;
   }
   /** Finish the gesture; a stroke becomes part of the world. */
   end() {
@@ -292,7 +311,7 @@ export class WorldEditor {
   }
   /** Add an empty object at a screen point (the middle by default) of the open object. */
   addObject(name: string, sx = this.view.width / 2, sy = this.view.height / 2) {
-    const at = this.toLocal(this.active, sx, sy) ?? [0, 0], id = newId('o');
+    const point = this.toLocal(this.active, sx, sy) ?? [0, 0], at = this.tools.snap ? this.snapped(point) : point, id = newId('o');
     return this.commit([{ put: { kind: 'object', id, parent: this.active, name, x: at[0], y: at[1], scale: 1, order: this.store.topOrder(this.active) } }, { put: layerRecord(id) }]) ? id : undefined;
   }
   patchObject(id: string, patch: Partial<Omit<ObjectRecord, 'kind' | 'id'>>) { const object = this.store.object(id); return !!object && this.commit([{ put: { ...object, ...patch } }]); }
@@ -331,7 +350,8 @@ export class WorldEditor {
     if (gesture?.kind !== 'move' || !at) return;
     const now = this.store.object(gesture.before.id);
     if (!now) { this.gesture = undefined; return; }
-    const put = { ...now, x: at[0] + gesture.grab[0], y: at[1] + gesture.grab[1] };
+    const to: [number, number] = [at[0] + gesture.grab[0], at[1] + gesture.grab[1]], [x, y] = this.tools.snap ? this.snapped(to) : to, put = { ...now, x, y };
+    if (x === now.x && y === now.y) return;
     this.store.apply([{ put }]);
     // Others see the move as it happens, a few times a second.
     if (Date.now() - gesture.sent > 80) { gesture.sent = Date.now(); this.onops?.([{ put }]); }
