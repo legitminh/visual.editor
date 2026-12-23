@@ -131,3 +131,37 @@ export function moveEdge(q: Quad, edge: number, dx: number, dy: number): Quad {
   return next;
 }
 export const edgeMidpoint = (q: Quad, edge: number): Point => [(q[edge][0] + q[(edge + 1) % 4][0]) / 2, (q[edge][1] + q[(edge + 1) % 4][1]) / 2];
+
+// ---------------------------------------------------------------- the transform tool's steps
+
+export type TransformAxis = 'all' | 'horizontal' | 'vertical';
+/** Turning snaps to whole multiples of this, in degrees. */
+export const ANGLE_SNAP = 45;
+/** One press makes a selection larger or smaller by this much of the size it had before it was transformed. */
+export const SIZE_STEP = 0.1;
+/** The same direction as an angle above -180° and up to 180°. */
+export const wrapAngle = (degrees: number) => { const turn = ((degrees % 360) + 360) % 360; return turn > 180 ? turn - 360 : turn; };
+/** One press left (-1) or right (1): to the next multiple of 45°, or by one degree without snapping. */
+export function nextAngle(degrees: number, direction: 1 | -1, snap = true) {
+  if (!snap) return wrapAngle(Math.round(degrees) + direction);
+  const at = degrees / ANGLE_SNAP;
+  return wrapAngle((direction > 0 ? Math.floor(at + 1e-6) + 1 : Math.ceil(at - 1e-6) - 1) * ANGLE_SNAP);
+}
+/** How far a quad is turned, in degrees clockwise: the direction from the middle of its left side to that of its right side. */
+export function quadAngle(q: Quad) { const [ax, ay] = edgeMidpoint(q, 3), [bx, by] = edgeMidpoint(q, 1); return wrapAngle(Math.atan2(by - ay, bx - ax) * 180 / Math.PI); }
+/** Turn a quad around its middle until it is at an angle. */
+export function turnQuad(q: Quad, degrees: number): Quad { return rotateQuad(q, (degrees - quadAngle(q)) * Math.PI / 180); }
+/** Scale a quad along its own two directions, around its middle, however it was turned. */
+export function stretchQuad(q: Quad, horizontal: number, vertical: number): Quad {
+  const matrix = squareToQuad(q), at = (u: number, v: number) => applyMatrix(matrix, 0.5 + (u - 0.5) * horizontal, 0.5 + (v - 0.5) * vertical);
+  return [at(0, 0), at(1, 0), at(1, 1), at(0, 1)];
+}
+/** One press larger or smaller. The step, and what is horizontal and vertical, are those of `from`, the selection as it was. */
+export function growQuad(from: Rect, q: Quad, axis: TransformAxis, up: boolean): Quad {
+  const across = (a: number, b: number) => { const p = edgeMidpoint(q, a), r = edgeMidpoint(q, b); return Math.hypot(p[0] - r[0], p[1] - r[1]); };
+  const now: Point = [across(1, 3) / Math.max(1e-9, from.width), across(0, 2) / Math.max(1e-9, from.height)];
+  const size = axis === 'horizontal' ? now[0] : axis === 'vertical' ? now[1] : Math.sqrt(now[0] * now[1]), next = size + (up ? SIZE_STEP : -SIZE_STEP);
+  if (!(size > 0) || (!up && next < SIZE_STEP / 2)) return q;
+  const by = next / size;
+  return stretchQuad(q, axis === 'vertical' ? 1 : by, axis === 'horizontal' ? 1 : by);
+}

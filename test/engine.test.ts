@@ -667,3 +667,30 @@ test('highlighter, line and shape draw fixed-width strokes on raster and vector 
   editor.resizeCanvas(400, 900);
   assert.equal(editor.height, 900);
 });
+
+test('the transform tool turns in steps and scales along the selection\'s own directions', async () => {
+  const { nextAngle, wrapAngle, growQuad, rotateQuad, rectQuad, quadAngle, turnQuad } = await import('../src/index');
+  assert.deepEqual([nextAngle(0, 1), nextAngle(10, 1), nextAngle(10, -1), nextAngle(180, 1), nextAngle(-135, -1)], [45, 45, 0, -135, 180]);
+  assert.deepEqual([nextAngle(10, 1, false), nextAngle(180, 1, false), wrapAngle(-180), wrapAngle(725)], [11, -179, 180, 5]);
+  const from = { x: 0, y: 0, width: 100, height: 40 }, close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6, `${a} is ${b}`);
+  const size = (q: import('../src/index').Quad) => [Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1])];
+  const turned = rotateQuad(rectQuad(from), Math.PI / 2);
+  close(quadAngle(turned), 90); close(quadAngle(turnQuad(turned, -45)), -45); close(size(turnQuad(turned, -45))[0], 100);
+  // Every step is a tenth of the size at the start, also after others, and there and back is where it was.
+  let q = growQuad(from, turned, 'horizontal', true); close(size(q)[0], 110); close(size(q)[1], 40);
+  q = growQuad(from, q, 'horizontal', true); close(size(q)[0], 120);
+  q = growQuad(from, q, 'vertical', false); close(size(q)[1], 36);
+  q = growQuad(from, growQuad(from, q, 'all', true), 'all', false); close(size(q)[0], 120); close(size(q)[1], 36);
+  for (let i = 0; i < 40; i++) q = growQuad(from, q, 'all', false);
+  assert.ok(size(q)[0] > 0 && size(q)[1] > 0, 'it never vanishes');
+});
+
+test('content that fills the canvas is inside it again after turning there and back', async () => {
+  const { turnQuad } = await import('../src/index');
+  const editor = VisualEditor.create('t', 397, 203), surface = editor.activeLayer!.raster!;
+  surface.write(0, 0, { width: 397, height: 203, data: new Uint8ClampedArray(397 * 203 * 4).fill(255) });
+  assert.ok(editor.beginTransformSession());
+  editor.setTransformQuad(turnQuad(editor.transform!.quad, 45)); assert.equal(editor.transformOutsideCanvas(), true);
+  for (const angle of [90, 135, 45, 0]) editor.setTransformQuad(turnQuad(editor.transform!.quad, angle));
+  assert.equal(editor.transformOutsideCanvas(), false);
+});

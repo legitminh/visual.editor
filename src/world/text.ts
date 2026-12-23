@@ -33,7 +33,7 @@ export function serializeWorld(store: WorldStore) {
         for (const stroke of store.strokesOf(child.id)) lines.push(strokeText(stroke, `${pad}  `));
         lines.push(`${pad}]]`);
       } else if (child.kind === 'object') {
-        lines.push(`${pad}\\world_object[${args(child.id, [['name', child.name], ['x', child.x], ['y', child.y], ['scale', child.scale !== 1 && child.scale], ['layer', child.layer], ['stats', child.stats?.replace(/\n/g, '\\n')]])}, [`);
+        lines.push(`${pad}\\world_object[${args(child.id, [['name', child.name], ['x', child.x], ['y', child.y], ['scale', child.scale !== 1 && child.scale], ['angle', child.angle], ['layer', child.layer], ['stats', child.stats?.replace(/\n/g, '\\n')]])}, [`);
         visit(child.id, `${pad}  `);
         lines.push(`${pad}]]`);
       }
@@ -65,7 +65,7 @@ export function parseWorld(text: string): { records: WorldRecord[]; skipped: num
     const layer = command.name === 'world_layer';
     if (inLayer || depth > 31 || (!layer && command.name !== 'world_object')) { skipped++; return; }
     const added = layer ? add({ kind: 'layer', id, parent, name: o.name, opacity: value('opacity', 1), visible: !flag('hidden') && parseBoolean(o.visible, true), locked: flag('locked') })
-      : add({ kind: 'object', id, parent, name: o.name, x: value('x', 0), y: value('y', 0), scale: value('scale', 1), layer: o.layer, stats });
+      : add({ kind: 'object', id, parent, name: o.name, x: value('x', 0), y: value('y', 0), scale: value('scale', 1), angle: value('angle', 0), layer: o.layer, stats });
     if (added && body) for (const item of parseCommands(body.slice(1, -1))) if (item.type === 'command') read(item.command, added, layer, depth + 1);
   };
   for (const item of parseCommands(text.replace(/\r\n?/g, '\n'))) {

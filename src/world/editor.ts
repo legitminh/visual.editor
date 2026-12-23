@@ -4,7 +4,7 @@ import type { RGBAImage } from '../raster/surface';
 import { growMask, matchArea, simplify, traceMask } from '../vector/trace';
 import { hitsStroke } from '../vector/vector';
 import { lineEnd, shapePoints, type ShapeKind } from '../vector/shapes';
-import { layerRecord, MAX_POINTS, newId, ROOT, type LayerRecord, type ObjectRecord, type StrokeRecord, type WorldGeometry, type WorldOp } from './model';
+import { layerRecord, MAX_POINTS, newId, ROOT, turnedTo, type LayerRecord, type ObjectRecord, type StrokeRecord, type WorldGeometry, type WorldOp } from './model';
 import { fillContains, UNIT, WorldStore } from './store';
 import { feelsPressure, tipOf } from './tip';
 import { applyMat, invertMat, matScale, mulMat, placementMat, scaleMat, type Chart, type Mat, type Pose, type WorldView } from './view';
@@ -362,13 +362,16 @@ export class WorldEditor {
   }
   setGeometry(geometry: WorldGeometry, radius = this.store.root.radius) { return this.patchObject(ROOT, { geometry, radius }); }
 
-  /** Move an object into another one, in front of what is there. It stays where it is and as large as it is in the world. */
+  /** Move an object into another one, in front of what is there. It stays where it is, as large as it is and turned as it is in the world. */
   reparent(id: string, parent: string) {
     const object = this.store.object(id), from = this.frameOf(id);
     if (!object || !from || object.parent === parent || !this.store.object(parent) || this.store.pathOf(parent).some((item) => item.id === id)) return false;
     const to = this.frameOf(parent), world = this.view.fromChart(from.chart, from.m[4], from.m[5]);
     const [x, y] = to ? applyMat(invertMat(to.m), ...this.view.worldToChart(to.chart, ...world)) : world;
-    return this.commit([{ put: { ...object, parent, x, y, scale: matScale(from.m) / (to ? matScale(to.m) : 1), ...this.onLayer(parent), order: this.store.topOrder(parent) } }]);
+    // Its right-hand side, seen from the new parent.
+    const side = this.view.fromChart(from.chart, from.m[4] + from.m[0] * 0.01, from.m[5] + from.m[1] * 0.01);
+    const [u, v] = to ? applyMat(invertMat(to.m), ...this.view.worldToChart(to.chart, ...side)) : this.view.worldToChart({ x, y }, ...side), right = to ? [u - x, v - y] : [u, v];
+    return this.commit([{ put: { ...turnedTo(object, Math.atan2(right[1], right[0]) * 180 / Math.PI), parent, x, y, scale: matScale(from.m) / (to ? matScale(to.m) : 1), ...this.onLayer(parent), order: this.store.topOrder(parent) } }]);
   }
   /** Start dragging a child of the open object. Whoever may edit the child may move it. */
   grab(id: string, sx: number, sy: number) {

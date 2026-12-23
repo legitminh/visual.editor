@@ -1,10 +1,11 @@
 import type { VectorStroke } from '../vector/vector';
+import { wrapAngle } from '../transform/homography';
 import { tipOf, type StrokeTip } from './tip';
 
 /**
  * A world is a tree of objects. The world itself is the root object, and every object is a world of its own: it has
  * layers of strokes and child objects, all in its own coordinates. An object never knows about its parent; the
- * placement (x, y, scale) on its record belongs to the parent's side.
+ * placement (x, y, scale, angle) on its record belongs to the parent's side.
  *
  * Everything is a flat set of small immutable records that refer to their parent by id, so an edit is a few
  * `put`/`del` operations. The same operations drive undo, multiplayer and storage.
@@ -22,6 +23,8 @@ export interface ObjectRecord {
   name: string;
   x: number; y: number;
   scale: number;
+  /** How far it is turned around its center, in degrees clockwise, above -180 and up to 180. Upright when missing. */
+  angle?: number;
   /** The layer of its parent it is on: above that layer's strokes and below the layers over it. The top layer when missing. */
   layer?: string;
   order: number;
@@ -66,6 +69,11 @@ export function newId(prefix = '') {
   return prefix + [...bytes].map((byte) => (byte % 36).toString(36)).join('');
 }
 
+/** An object turned to an angle. An upright one has none, so equal records look equal. */
+export function turnedTo(object: ObjectRecord, degrees: number): ObjectRecord {
+  const { angle: _angle, ...rest } = object, angle = wrapAngle(Math.round(degrees * 1e6) / 1e6);
+  return angle ? { ...rest, angle } : rest;
+}
 export const rootRecord = (patch: Partial<ObjectRecord> = {}): ObjectRecord =>
   ({ kind: 'object', id: ROOT, parent: null, name: 'world', x: 0, y: 0, scale: 1, order: 0, geometry: 'plane', radius: DEFAULT_RADIUS, ...patch });
 export const layerRecord = (parent: string, name = 'layer 1', order = 1): LayerRecord =>
@@ -124,9 +132,10 @@ export function sanitizeRecord(input: unknown): WorldRecord | undefined {
     const root = id === ROOT;
     if (!root && (typeof raw.parent !== 'string' || !idPattern.test(raw.parent) || raw.parent === id)) return undefined;
     const stats = text(raw.stats, 4000), background = typeof raw.background === 'string' && colorPattern.test(raw.background) ? raw.background.toLowerCase() : undefined;
+    const angle = root ? 0 : wrapAngle(number(raw.angle, 0));
     return {
       kind: 'object', id, parent: root ? null : raw.parent as string, name: text(raw.name, 60).trim() || (root ? 'world' : 'object'),
-      x: root ? 0 : number(raw.x, 0), y: root ? 0 : number(raw.y, 0), scale: root ? 1 : number(raw.scale, 1, 1e-6, 1e6), order,
+      x: root ? 0 : number(raw.x, 0), y: root ? 0 : number(raw.y, 0), scale: root ? 1 : number(raw.scale, 1, 1e-6, 1e6), ...(angle ? { angle } : {}), order,
       ...(!root && typeof raw.layer === 'string' && idPattern.test(raw.layer) ? { layer: raw.layer } : {}),
       ...(stats.trim() ? { stats } : {}),
       ...(root ? { geometry: WORLD_GEOMETRIES.includes(raw.geometry as WorldGeometry) ? raw.geometry as WorldGeometry : 'plane', radius: number(raw.radius, DEFAULT_RADIUS, 1, MAX_RADIUS), ...(background ? { background } : {}) } : {})

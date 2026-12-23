@@ -9,8 +9,8 @@ importers:
   .:
     devDependencies:
       '@legitminh/keyflow':
-        specifier: github:legitminh/keyflow#62c6b37c6ab072c1704d837dcb7357ceaa5e5a59
-        version: https://codeload.github.com/legitminh/keyflow/tar.gz/62c6b37c6ab072c1704d837dcb7357ceaa5e5a59(svelte@5.61.1)
+        specifier: github:legitminh/keyflow#857442781d53e632420755aa6f37a7777c8ca138
+        version: https://codeload.github.com/legitminh/keyflow/tar.gz/857442781d53e632420755aa6f37a7777c8ca138(svelte@5.61.1)
       '@types/node':
         specifier: ^24
         version: 24.19.4
@@ -201,9 +201,9 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/62c6b37c6ab072c1704d837dcb7357ceaa5e5a59':
-    resolution: {gitHosted: true, integrity: sha512-BsWNximRcUST0zF35LPvt0OSVb2R+mU6swkRpJ3VxkSyu3VcXpTwoGqnmrj9N5lvPlNz4J2HI/d7DlZXA6O27g==, tarball: https://codeload.github.com/legitminh/keyflow/tar.gz/62c6b37c6ab072c1704d837dcb7357ceaa5e5a59}
-    version: 0.33.0
+  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/857442781d53e632420755aa6f37a7777c8ca138':
+    resolution: {gitHosted: true, integrity: sha512-OMfeTbV8eGHlSfOQ5QyAvOyPBEgjbC1ZLOWO7A1aRxOz9wotsIyvA21Avunr7XxsDyTVZwA/W3AVTRoFIFz+PA==, tarball: https://codeload.github.com/legitminh/keyflow/tar.gz/857442781d53e632420755aa6f37a7777c8ca138}
+    version: 0.34.0
     engines: {node: '>=22'}
     peerDependencies:
       svelte: ^5.56.10
@@ -429,7 +429,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/62c6b37c6ab072c1704d837dcb7357ceaa5e5a59(svelte@5.61.1)':
+  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/857442781d53e632420755aa6f37a7777c8ca138(svelte@5.61.1)':
     dependencies:
       svelte: 5.61.1
 

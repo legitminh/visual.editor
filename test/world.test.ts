@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FACES, gridLines, nearestCorner, pointAt, squaresAcross, squaresTo, type Vec, KRITA_BASIC_PACK, packRecord, pointInPolygon, radiusAt, RasterStroke, TiledSurface, tipLevels, tipOf, DEFAULT_ZOOM, emptyWorld, InputController, layerRecord, matchArea, growMask, packOp, parseWorld, ROOT, sanitizeOp, sanitizeRecord, serializeWorld, simplify, SizeGrid, traceMask, WorldEditor, WorldStore, WorldView, betweenPoses, type StrokeRecord, type WorldOp } from '../src/index';
+import { applyMat, FACES, gridLines, nearestCorner, pointAt, squaresAcross, squaresTo, type Vec, KRITA_BASIC_PACK, packRecord, pointInPolygon, radiusAt, RasterStroke, TiledSurface, tipLevels, tipOf, DEFAULT_ZOOM, emptyWorld, InputController, layerRecord, matchArea, growMask, packOp, parseWorld, ROOT, sanitizeOp, sanitizeRecord, serializeWorld, simplify, SizeGrid, traceMask, WorldEditor, WorldStore, WorldView, betweenPoses, type StrokeRecord, type WorldOp } from '../src/index';
 
 const near = (a: number, b: number, by = 1e-6) => assert.ok(Math.abs(a - b) <= by, `${a} is not near ${b}`);
 function setup() {
@@ -282,5 +282,29 @@ test('a globe is tiled with squares of nearly one size, and things snap to them'
     const stroke = strokes(store).at(-1)!, spots: [number, number][] = []; for (let i = 0; i < stroke.points.length; i += 3) spots.push(view.fromChart(stroke, stroke.points[i], stroke.points[i + 1]));
     assert.ok(spots.length >= 24); near(off(spots[0]), 0, 0.02); assert.ok(spots.filter((spot) => off(spot) < 0.02).length >= 6, 'it goes through corners');
     for (const spot of spots) { const p = vector(...spot); assert.ok(gridLines(p, 0.003, across, 0.01).length > 0, 'every point is on a line'); }
+  }
+});
+
+test('an object turns around its center, with everything in it', () => {
+  const { store, view, editor } = setup(), id = editor.addObject('turned')!;
+  editor.patchObject(id, { x: 2, y: 1, scale: 2, angle: 90 });
+  // Clockwise: what was on its right is now below it.
+  const [sx, sy] = screen(view, 2, 2); { const at = editor.toLocal(id, sx, sy)!; near(at[0], 0.5); near(at[1], 0); }
+  near(editor.pixelsPerUnit(id), 2 * view.zoom); near(editor.poseFor(id).angle, -Math.PI / 2);
+  editor.patchObject(id, { angle: 45 }); near(store.placedBounds(store.object(id)!).width, 2 * Math.SQRT2);
+  assert.equal(parseWorld(serializeWorld(store)).records.flatMap((item) => item.kind === 'object' && item.name === 'turned' ? [item.angle] : [])[0], 45);
+  const clean = (angle: unknown) => (sanitizeRecord({ ...store.object(id)!, angle }) as { angle?: number }).angle;
+  assert.deepEqual([clean(-90), clean(450), clean(360), clean('x')], [-90, 90, undefined, undefined]);
+});
+
+test('changing parents keeps an object turned as it is', () => {
+  for (const geometry of ['plane', 'sphere'] as const) {
+    const { store, view, editor } = setup(); store.apply([{ put: { ...store.root, geometry } }]); view.setGeometry(geometry, store.root.radius); view.home();
+    const a = editor.addObject('a', 430, 310)!, b = editor.addObject('b', 380, 290)!;
+    editor.patchObject(a, { angle: 30 }); editor.patchObject(b, { angle: 75 });
+    const side = () => { const frame = editor.frameOf(b)!, p = view.project(frame.chart, ...applyMat(frame.m, 0.1, 0)); return [p.x, p.y]; }, before = side();
+    const same = () => side().forEach((value, i) => near(value, before[i], 1e-2));
+    editor.reparent(b, a); same(); if (geometry === 'plane') near(store.object(b)!.angle!, 45);
+    editor.reparent(b, ROOT); same(); near(store.object(b)!.angle!, 75, 1e-2);
   }
 });
