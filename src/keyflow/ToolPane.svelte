@@ -9,10 +9,12 @@
    * Options flow in `<div class="tool-stream">`; `stream-break` starts a new line.
    */
   import type { Snippet } from 'svelte';
-  import { SubKeyframe, type SubKeyframeContext, type SubKeyframeController } from '@legitminh/keyflow';
+  import { SubKeyframe, type Shortcut, type SubKeyframeContext, type SubKeyframeController } from '@legitminh/keyflow';
 
-  let { label, open = $bindable(false), persistent = false, disabled = false, onopen, onclose, children }: {
+  let { label, open = $bindable(false), persistent = false, disabled = false, exitTrigger = 'escape', onopen, onclose, children }: {
     label: string; open?: boolean;
+    /** Escape leaves the pane; null while a tool in the pane is in hand and owns Escape (Keyflow's tree editor while moving). */
+    exitTrigger?: Shortcut | null;
     /** Stay open while the person draws outside the pane. */
     persistent?: boolean;
     disabled?: boolean; onopen?: () => void; onclose?: () => void;
@@ -24,7 +26,7 @@
   export function toggle() { return menu?.toggle() ?? Promise.resolve(); }
 </script>
 
-<SubKeyframe bind:this={menu} bind:open presentation="inline" {label} {disabled} {onopen} {onclose} {children}
+<SubKeyframe bind:this={menu} bind:open presentation="inline" {label} {disabled} {exitTrigger} {onopen} {onclose} {children}
   showTrigger={false} enterTrigger={null} closeOnOutside={!persistent} class="drawing-menu" />
 
 <style>

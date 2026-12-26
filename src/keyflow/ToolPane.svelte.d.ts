@@ -1,5 +1,5 @@
 import type { Component, Snippet } from 'svelte';
-import type { SubKeyframeContext } from '@legitminh/keyflow';
+import type { Shortcut, SubKeyframeContext } from '@legitminh/keyflow';
 
 export interface ToolPaneProps {
   label: string;
@@ -8,6 +8,8 @@ export interface ToolPaneProps {
   /** Stay open while the person draws outside the pane. */
   persistent?: boolean;
   disabled?: boolean;
+  /** Escape leaves the pane; null while a tool in the pane is in hand and owns Escape. */
+  exitTrigger?: Shortcut | null;
   onopen?: () => void;
   onclose?: () => void;
   children: Snippet<[SubKeyframeContext]>;
