@@ -39,10 +39,18 @@ export class TiledSurface {
     if (tile) this.tiles.set(key, tile); else this.tiles.delete(key);
     this.touch([key]);
   }
+  /** Take whole tiles (e.g. decoded elsewhere), replacing any at their keys, as one change. */
+  adopt(tiles: Iterable<[number, Uint8ClampedArray]>) {
+    const keys: number[] = [];
+    for (const [key, tile] of tiles) { this.tiles.set(key, tile); keys.push(key); }
+    if (keys.length) this.touch(keys);
+  }
   touch(keys: Iterable<number>) {
+    // Listeners each read the keys, so a one-shot iterator (a Map's keys) is read once here.
+    const list = Array.isArray(keys) ? keys : [...keys];
     this.version++;
-    for (const key of keys) this.versions.set(key, this.version);
-    for (const listener of this.listeners) listener(keys);
+    for (const key of list) this.versions.set(key, this.version);
+    for (const listener of this.listeners) listener(list);
   }
   onChange(listener: (keys: Iterable<number>) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
 
@@ -63,19 +71,32 @@ export class TiledSurface {
     }
   }
 
-  /** Exact bounds of non-transparent pixels, or undefined when empty. */
+  /**
+   * Exact bounds of non-transparent pixels, or undefined when empty. Each edge is found from the outermost
+   * tiles inward, so only tiles at the edges of the content are scanned.
+   */
   bounds(): Rect | undefined {
-    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    for (const [key, tile] of this.tiles) {
-      const ox = tileX(key) * TILE, oy = tileY(key) * TILE;
-      if (ox >= left && ox + TILE <= right && oy >= top && oy + TILE <= bottom) continue;
-      for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) {
-        if (!tile[(y * TILE + x) * 4 + 3]) continue;
-        const px = ox + x, py = oy + y;
-        if (px < left) left = px; if (px > right) right = px; if (py < top) top = py; if (py > bottom) bottom = py;
-      }
+    if (!this.tiles.size) return undefined;
+    const entries = [...this.tiles];
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (const [key, tile] of entries.sort((a, b) => tileX(a[0]) - tileX(b[0]))) {
+      const ox = tileX(key) * TILE; if (ox >= left) break;
+      const x = edge(tile, true, false); if (x >= 0) left = Math.min(left, ox + x);
     }
-    return left === Infinity ? undefined : { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
+    if (left === Infinity) return undefined;
+    for (const [key, tile] of entries.sort((a, b) => tileX(b[0]) - tileX(a[0]))) {
+      const ox = tileX(key) * TILE; if (ox + TILE - 1 <= right) break;
+      const x = edge(tile, true, true); if (x >= 0) right = Math.max(right, ox + x);
+    }
+    for (const [key, tile] of entries.sort((a, b) => tileY(a[0]) - tileY(b[0]))) {
+      const oy = tileY(key) * TILE; if (oy >= top) break;
+      const y = edge(tile, false, false); if (y >= 0) top = Math.min(top, oy + y);
+    }
+    for (const [key, tile] of entries.sort((a, b) => tileY(b[0]) - tileY(a[0]))) {
+      const oy = tileY(key) * TILE; if (oy + TILE - 1 <= bottom) break;
+      const y = edge(tile, false, true); if (y >= 0) bottom = Math.max(bottom, oy + y);
+    }
+    return { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
   }
 
   read(rect: Rect): RGBAImage {
@@ -116,6 +137,15 @@ export class TiledSurface {
     for (const [key, tile] of this.tiles) copy.tiles.set(key, tile.slice());
     return copy;
   }
+}
+
+/** The first (or with `last`, the last) column (`columns`) or row of a tile holding a visible pixel; -1 when it is empty. */
+function edge(tile: Uint8ClampedArray, columns: boolean, last: boolean) {
+  for (let n = 0; n < TILE; n++) {
+    const line = last ? TILE - 1 - n : n;
+    for (let m = 0; m < TILE; m++) if (tile[((columns ? m * TILE + line : line * TILE + m) << 2) + 3]) return line;
+  }
+  return -1;
 }
 
 export function isTransparent(tile: Uint8ClampedArray) {

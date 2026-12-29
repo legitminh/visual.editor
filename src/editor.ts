@@ -1,6 +1,6 @@
 import { defaultBrush, type Brush } from './brush/brush';
 import { DEFAULT_BRUSH, DEFAULT_ERASER } from './brush/presets';
-import { decodeImage, encodePng } from './codec/png';
+import { decodeInto, encodePngOffThread } from './codec/offload';
 import { defaultDocument, normalizeView, parseDocument, serializeDocument, type ColorSampleSource, type DocNode, type EditorState, type FolderEntry, type LayerEntry, type LayerKind, type ReferenceEntry, type ReferenceSource, type VisualDocument } from './document/model';
 import { compound, History, type HistoryCommand } from './history';
 import { blendPixels, type BlendMode } from './render/blend';
@@ -222,8 +222,7 @@ export class VisualEditor {
     try {
       if (entry.kind === 'raster') {
         layer.raster = new TiledSurface();
-        layer.raster.write(entry.x, entry.y, await decodeImage(blob));
-        layer.raster.prune();
+        await decodeInto(layer.raster, blob, entry.x, entry.y);
         layer.savedVersion = layer.raster.version;
       } else {
         const text = await blob.text();
@@ -403,7 +402,8 @@ export class VisualEditor {
       ...(patch.x === undefined ? {} : { x: Math.max(0, Math.min(1, patch.x)) }),
       ...(patch.y === undefined ? {} : { y: Math.max(0, Math.min(1, patch.y)) }),
       ...(patch.scale === undefined ? {} : { scale: Math.max(0.2, Math.min(8, patch.scale)) }) };
-    this.emit('references', 'state'); return true;
+    // Dragged on every pointer move: only reference panes follow this, the drawing does not change.
+    this.emit('references'); return true;
   }
   selectReference(id: string) {
     if (!this.references.some((reference) => reference.entry.id === id)) return false;
@@ -863,6 +863,28 @@ export class VisualEditor {
     });
     return true;
   }
+  /**
+   * Turn a vector layer into a raster layer of the same look, as one undo step: its strokes are painted with
+   * the raster brush engine (as flattening and export draw them), and its name, visibility, opacity, blend,
+   * lock and effects are kept. Returns the new layer.
+   */
+  rasterizeLayer(id = this.activeLayerId) {
+    const layer = this.layer(id);
+    if (!layer?.vector || layer.missing || this.busy) return undefined;
+    const bounds = layer.vector.bounds(), canvas = { x: 0, y: 0, width: this.width, height: this.height };
+    const area = bounds ? unionRect(canvas, { x: Math.floor(bounds.x), y: Math.floor(bounds.y), width: Math.ceil(bounds.width) + 2, height: Math.ceil(bounds.height) + 2 })! : canvas;
+    const raster = new TiledSurface();
+    if (bounds) { raster.write(area.x, area.y, this.layerPixels(layer, area)); raster.prune(); }
+    const { file: _file, ...entry } = layer.entry;
+    const result: Layer = { id: layerId(), missing: false, savedVersion: -1, raster,
+      entry: { ...entry, kind: 'raster', file: this.layerFileName('raster', entry.name ?? 'layer'), x: 0, y: 0 } };
+    this.deselect();
+    this.changeLayers('convert to raster', () => {
+      const siblings = this.siblingsOf(id);
+      siblings[siblings.indexOf(layer)] = result;
+    }, result.id);
+    return result;
+  }
   // ---------------------------------------------------------------- effects
   /** Show effects on a layer or folder while they are edited; no effects ends the preview. */
   previewEffects(id: string, effects?: LayerEffect[]) {
@@ -911,18 +933,24 @@ export class VisualEditor {
     if (this.stroke) this.endStroke();
     if (this.transform) this.commitTransformSession(true);
     const files: SavedFile[] = [], versions = new Map<string, number>();
+    // Raster layers are encoded in parallel off the main thread; each is read now, so later edits do not leak in.
+    const encoded: Promise<void>[] = [];
     for (const layer of this.layers) {
       if (!this.isLayerDirty(layer)) continue;
       versions.set(layer.id, this.layerVersion(layer));
       if (layer.raster) {
-        const bounds = layer.raster.bounds() ?? { x: 0, y: 0, width: 1, height: 1 };
+        const raster = layer.raster, bounds = raster.bounds() ?? { x: 0, y: 0, width: 1, height: 1 }, file: SavedFile = { name: layer.entry.file, kind: 'raster', data: '' };
         layer.entry = { ...layer.entry, x: bounds.x, y: bounds.y };
-        files.push({ name: layer.entry.file, kind: 'raster', data: await encodePng(layer.raster.read(bounds)) });
+        const snapshot = raster.read(bounds);
+        let first = true;
+        files.push(file);
+        encoded.push(encodePngOffThread(() => { if (first) { first = false; return snapshot; } return raster.read(bounds); }).then((data) => { file.data = data; }));
       } else if (layer.vector) {
         layer.entry = { ...layer.entry, x: 0, y: 0 };
         files.push({ name: layer.entry.file, kind: 'vector', data: serializeVector(layer.vector, this.width, this.height, this.compression) });
       }
     }
+    await Promise.all(encoded);
     for (const reference of this.references) {
       if (!reference.blob || reference.version === reference.savedVersion) continue;
       versions.set(reference.entry.id, reference.version);
@@ -941,7 +969,8 @@ export class VisualEditor {
       if (layer.raster) {
         const bounds = layer.raster.bounds() ?? { x: 0, y: 0, width: 1, height: 1 };
         offsets.set(layer, { x: bounds.x, y: bounds.y });
-        files.push({ name: layer.entry.file, kind: 'raster', data: await encodePng(layer.raster.read(bounds)) });
+        const raster = layer.raster;
+        files.push({ name: layer.entry.file, kind: 'raster', data: await encodePngOffThread(() => raster.read(bounds)) });
       } else if (layer.vector) {
         offsets.set(layer, { x: 0, y: 0 });
         files.push({ name: layer.entry.file, kind: 'vector', data: serializeVector(layer.vector, this.width, this.height, this.compression) });

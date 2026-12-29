@@ -321,7 +321,7 @@
         <Button on_close={() => chooseImage(reference.entry.id)} {disabled}>
           <span class="reference-image" style:width={`${rect.width}px`} style:height={`${rect.height}px`}>
             <span class="visually-hidden">{configId === reference.entry.id ? `close ${label} config` : `configure ${label}`}</span>
-            {#if urlFor(reference)}<img src={urlFor(reference)} alt="" draggable="false" style={imageStyle(rect)} />
+            {#if urlFor(reference)}<img src={urlFor(reference)} alt="" draggable="false" decoding="async" style={imageStyle(rect)} />
             {:else}<span class="missing">reference missing</span>{/if}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             {#if !cropping}<span class="resize-handle" aria-hidden="true" onpointerdown={(event) => paneDown(event, reference, 'resize')}></span>{/if}
@@ -332,7 +332,7 @@
           <div class="crop-editor reference-controls" role="group" aria-label="crop" style:left={`${imageOffset.x}px`} style:top={`${imageOffset.y}px`}
             style:width={`${rect.width}px`} style:height={`${rect.height}px`}>
             {#if urlFor(reference)}<img class="crop-ghost" src={urlFor(reference)} alt="" draggable="false" style={imageStyle(rect)} />{/if}
-            <span class="crop-frame">{#if urlFor(reference)}<img src={urlFor(reference)} alt="" draggable="false" style={imageStyle(rect)} />{/if}</span>
+            <span class="crop-frame">{#if urlFor(reference)}<img src={urlFor(reference)} alt="" draggable="false" decoding="async" style={imageStyle(rect)} />{/if}</span>
             {#each ['nw', 'ne', 'sw', 'se'] as handle}
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <span class={`crop-handle ${handle}`} onpointerdown={(event) => cropDown(event, reference, handle)}></span>

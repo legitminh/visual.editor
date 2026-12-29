@@ -11,6 +11,7 @@ export * from './brush/brush';
 export * from './brush/import';
 export * from './brush/presets';
 export * from './codec/png';
+export * from './codec/offload';
 export * from './input/view';
 export * from './input/controller';
 export * from './transform/homography';
