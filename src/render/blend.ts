@@ -73,13 +73,23 @@ export function blendPixels(out: Uint8ClampedArray, src: Uint8ClampedArray, mode
       continue;
     }
     const outA = sa + da * (1 - sa), keep = da * (1 - sa);
-    let cs: RGB = [src[i] / 255, src[i + 1] / 255, src[i + 2] / 255];
-    if (da && (mix || whole)) {
-      const cb: RGB = [out[i] / 255, out[i + 1] / 255, out[i + 2] / 255];
-      const blended = whole ? whole(cb, cs) : cb.map((b, c) => mix!(b, cs[c])) as RGB;
-      cs = cs.map((s, c) => (1 - da) * s + da * blended[c]) as RGB;
+    // Normal, or nothing below to blend with: plain source-over, without per-pixel arrays.
+    if (!da || !(mix || whole)) {
+      const k = sa / outA, j = keep / outA;
+      out[i] = src[i] * k + out[i] * j; out[i + 1] = src[i + 1] * k + out[i + 1] * j; out[i + 2] = src[i + 2] * k + out[i + 2] * j;
+      out[i + 3] = Math.round(outA * 255);
+      continue;
     }
-    for (let c = 0; c < 3; c++) out[i + c] = (cs[c] * 255 * sa + out[i + c] * keep) / outA;
+    if (mix) {
+      for (let c = 0; c < 3; c++) {
+        const s = src[i + c] / 255, cs = (1 - da) * s + da * mix(out[i + c] / 255, s);
+        out[i + c] = (cs * 255 * sa + out[i + c] * keep) / outA;
+      }
+    } else {
+      const cb: RGB = [out[i] / 255, out[i + 1] / 255, out[i + 2] / 255], cs: RGB = [src[i] / 255, src[i + 1] / 255, src[i + 2] / 255];
+      const blended = whole!(cb, cs);
+      for (let c = 0; c < 3; c++) out[i + c] = (((1 - da) * cs[c] + da * blended[c]) * 255 * sa + out[i + c] * keep) / outA;
+    }
     out[i + 3] = Math.round(outA * 255);
   }
 }

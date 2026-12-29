@@ -80,18 +80,27 @@ export class RasterStroke {
       if (!mask) { mask = new Float32Array(TILE * TILE); this.coverage.set(key, mask); }
       const px0 = Math.max(x0, ox), px1 = Math.min(x1, ox + TILE), py0 = Math.max(y0, oy), py1 = Math.min(y1, oy + TILE);
       let changed = false;
+      const reach = radius + 0.5, reach2 = reach * reach, round = ratio === 1, inverse = 1 / ratio;
       for (let py = py0; py < py1; py++) {
         const dy = py + 0.5 - cy;
-        for (let px = px0; px < px1; px++) {
+        let from = px0, to = px1;
+        // A round tip covers one span of each row: skip the corners of its square.
+        if (round) {
+          const half = reach2 - dy * dy;
+          if (half <= 0) continue;
+          const w = Math.sqrt(half);
+          from = Math.max(px0, Math.floor(cx - w - 0.5)); to = Math.min(px1, Math.ceil(cx + w + 0.5));
+        }
+        for (let px = from; px < to; px++) {
           const dx = px + 0.5 - cx;
           // Elliptical distance in brush space.
-          const u = dx * cos + dy * sin, v = (-dx * sin + dy * cos) / ratio;
-          const distance = Math.sqrt(u * u + v * v);
-          if (distance >= radius + 0.5) continue;
+          const u = dx * cos + dy * sin, v = (-dx * sin + dy * cos) * inverse, d2 = u * u + v * v;
+          if (d2 >= reach2) continue;
+          const distance = Math.sqrt(d2);
           let shape = 1;
           const d = distance / radius;
           if (d > fadeStart) { const t = Math.min(1, (d - fadeStart) / (1 - fadeStart)); shape = 1 - t * t * (3 - 2 * t); }
-          shape = Math.min(shape, radius + 0.5 - distance); // 1px antialiased edge
+          shape = Math.min(shape, reach - distance); // 1px antialiased edge
           if (clip) {
             const mx = px - clip.rect.x, my = py - clip.rect.y;
             if (mx < 0 || my < 0 || mx >= clip.rect.width || my >= clip.rect.height) continue;
@@ -110,8 +119,8 @@ export class RasterStroke {
           } else {
             const outA = next + da * (1 - next);
             if (outA <= 0) continue;
-            const keep = da * (1 - next);
-            tile[p] = (cr * next + dr * keep) / outA; tile[p + 1] = (cg * next + dg * keep) / outA; tile[p + 2] = (cb * next + db * keep) / outA;
+            const keep = da * (1 - next), k = 1 / outA;
+            tile[p] = (cr * next + dr * keep) * k; tile[p + 1] = (cg * next + dg * keep) * k; tile[p + 2] = (cb * next + db * keep) * k;
             tile[p + 3] = Math.round(outA * 255);
           }
           changed = true;
