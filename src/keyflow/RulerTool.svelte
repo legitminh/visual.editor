@@ -28,11 +28,14 @@
   $effect(() => { editor.ruler = ruler; if (ruler) lastKind = ruler.kind; else editing = false; });
   $effect(() => () => { editor.ruler = undefined; });
 
-  /** Lay a ruler in the middle of what is in view. */
+  /** Lay a ruler in the middle of the part of the drawing in view. */
   export function show(kind: RulerKind = lastKind) {
     if (ruler) return;
     const [x0, y0] = view.fromViewport(0, 0), [x1, y1] = view.fromViewport(view.viewportWidth, view.viewportHeight);
-    ruler = placeRuler(kind, { x: Math.min(x0, x1), y: Math.min(y0, y1), width: Math.abs(x1 - x0), height: Math.abs(y1 - y0) });
+    let left = Math.max(0, Math.min(x0, x1)), top = Math.max(0, Math.min(y0, y1)), right = Math.min(editor.width, Math.max(x0, x1)), bottom = Math.min(editor.height, Math.max(y0, y1));
+    // The drawing is out of view: the middle of what is in view.
+    if (right <= left || bottom <= top) { left = Math.min(x0, x1); top = Math.min(y0, y1); right = Math.max(x0, x1); bottom = Math.max(y0, y1); }
+    ruler = placeRuler(kind, { x: left, y: top, width: right - left, height: bottom - top });
   }
   export function hide() { ruler = undefined; editing = false; }
   export function toggle() { if (ruler) hide(); else show(); }
