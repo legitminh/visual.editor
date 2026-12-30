@@ -13,6 +13,8 @@ export interface RulerToolProps {
   /** Bindable: whether its config bar (`RulerBar`) is open. */
   editing?: boolean;
   disabled?: boolean;
+  /** The names of its button in the host's language. */
+  text?: { configure?: string; close?: string };
 }
 export interface RulerToolExports {
   /** Lay a ruler in the middle of what is in view (by default of the kind used last). */

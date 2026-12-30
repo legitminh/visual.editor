@@ -11,7 +11,7 @@
   import type { VisualEditor } from '../editor';
   import type { ViewTransform } from '../input/view';
 
-  let { editor, view, viewVersion = 0, ruler = $bindable(), editing = $bindable(false), disabled = false }: {
+  let { editor, view, viewVersion = 0, ruler = $bindable(), editing = $bindable(false), disabled = false, text }: {
     editor: VisualEditor; view: ViewTransform;
     /** Changes whenever the view pans, zooms or flips, so the ruler follows. */
     viewVersion?: number;
@@ -20,6 +20,8 @@
     /** Bindable: whether its config bar is open. */
     editing?: boolean;
     disabled?: boolean;
+    /** The names of its button in the host's language. */
+    text?: { configure?: string; close?: string };
   } = $props();
 
   let lastKind: RulerKind = 'straight', layer = $state<HTMLDivElement>();
@@ -140,7 +142,7 @@
       {/each}
       <!-- Its keypath, upright in the middle: choosing it opens the config bar, as a tap on the glass does. -->
       <span class="ruler-key" style:rotate={`${-screen.angle}deg`}>
-        <Button on_close={() => { editing = !editing; }} {disabled}><span class="visually-hidden">{editing ? 'close ruler config' : 'configure ruler'}</span><span class="ruler-pin"></span></Button>
+        <Button on_close={() => { editing = !editing; }} {disabled}><span class="visually-hidden">{editing ? text?.close ?? 'close ruler config' : text?.configure ?? 'configure ruler'}</span><span class="ruler-pin"></span></Button>
       </span>
     </div>
   {/if}

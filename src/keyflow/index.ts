@@ -9,5 +9,5 @@ export * from './search';
 export * from './image';
 export { default as ToolIcon, type ToolIconName } from './ToolIcon.svelte';
 export { default as RulerTool, type RulerToolProps, type RulerToolExports } from './RulerTool.svelte';
-export { default as RulerBar, type RulerBarProps } from './RulerBar.svelte';
+export { default as RulerBar, RULER_TEXT, type RulerBarProps, type RulerText } from './RulerBar.svelte';
 export { buttonAttributes } from './attributes';
