@@ -19,6 +19,7 @@ export * from './editor';
 export * from './render/blend';
 export * from './render/canvas2d';
 export * from './vector/trace';
+export * from './ruler/ruler';
 export * from './world/index';
 export * from './world/editor';
 export * from './world/render';

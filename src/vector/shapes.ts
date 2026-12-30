@@ -1,18 +1,19 @@
-/** Tools that lay down fixed-width vector strokes, each with its own size, color and opacity. */
-export type PaintTool = 'highlighter' | 'line' | 'shape';
-export const PAINT_TOOLS: readonly PaintTool[] = ['highlighter', 'line', 'shape'];
+/** Tools that lay down fixed-width strokes, each with its own size, color and opacity. A line is one of the shapes. */
+export type PaintTool = 'highlighter' | 'shape';
+export const PAINT_TOOLS: readonly PaintTool[] = ['highlighter', 'shape'];
 export const isPaintTool = (value: unknown): value is PaintTool => PAINT_TOOLS.includes(value as PaintTool);
 
-export type ShapeKind = 'square' | 'rectangle' | 'circle' | 'oval';
-export const SHAPE_KINDS: readonly ShapeKind[] = ['square', 'rectangle', 'circle', 'oval'];
+export type ShapeKind = 'line' | 'square' | 'rectangle' | 'circle' | 'oval';
+export const SHAPE_KINDS: readonly ShapeKind[] = ['line', 'square', 'rectangle', 'circle', 'oval'];
 export const isShapeKind = (value: unknown): value is ShapeKind => SHAPE_KINDS.includes(value as ShapeKind);
+/** Shapes with an inside, which the shape tool can fill. */
+export const fillable = (kind: ShapeKind) => kind !== 'line';
 
 /** Size in pixels, opacity 0…1, and color (`currentColor` is the host's ink, which may follow a theme). */
 export interface PaintSettings { size: number; opacity: number; color: string }
 export const INK = 'currentColor';
 export const defaultPaint = (tool: PaintTool): PaintSettings => ({
   highlighter: { size: 20, opacity: 0.4, color: '#ffd43b' },
-  line: { size: 3, opacity: 1, color: INK },
   shape: { size: 3, opacity: 1, color: INK }
 } as const)[tool];
 
@@ -31,11 +32,13 @@ export function lineEnd(start: Point, end: Point, snap = false): Point {
 }
 
 /**
- * The outline of a shape dragged from one corner to the opposite one, as a closed polyline, so
+ * The outline of a shape dragged from one corner to the opposite one, as a closed polyline (a line: its two ends, its
+ * angle in 45° steps with `snap`), so
  * shapes save, erase, select and move like any other stroke. Squares and circles use the shorter
  * side of the drag and stay inside it.
  */
-export function shapePoints(kind: ShapeKind, from: Point, to: Point): Point[] {
+export function shapePoints(kind: ShapeKind, from: Point, to: Point, snap = false): Point[] {
+  if (kind === 'line') return [from, lineEnd(from, to, snap)];
   let width = to[0] - from[0], height = to[1] - from[1];
   if (kind === 'square' || kind === 'circle') {
     const side = Math.min(Math.abs(width), Math.abs(height));

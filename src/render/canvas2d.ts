@@ -4,7 +4,7 @@ import { effectMargin, expandRect } from '../raster/effects';
 import { compositeOperation } from './blend';
 import type { ViewTransform } from '../input/view';
 import { TILE, tileKey, tileX, tileY, unionRect, type Rect, type RGBAImage, type TiledSurface } from '../raster/surface';
-import { strokeOutline, type VectorLayerData, type VectorStroke } from '../vector/vector';
+import { fillRings, strokeOutline, type VectorLayerData, type VectorStroke } from '../vector/vector';
 
 type Canvas2D = CanvasRenderingContext2D;
 /** Document → target pixels: `target = doc * scale + (x, y)`. */
@@ -183,7 +183,13 @@ class Painter {
     const cached = this.paths.get(stroke);
     // Lines and shapes replace their points while dragging; freehand strokes append to them.
     if (cached && cached.points === stroke.points && cached.length === stroke.points.length) return cached.path;
-    const { circles, quads } = strokeOutline(stroke), path = new Path2D();
+    const path = new Path2D();
+    if (stroke.fill) {
+      for (const ring of fillRings(stroke)) { ring.forEach(([x, y], i) => i ? path.lineTo(x, y) : path.moveTo(x, y)); path.closePath(); }
+      this.paths.set(stroke, { points: stroke.points, length: stroke.points.length, path });
+      return path;
+    }
+    const { circles, quads } = strokeOutline(stroke);
     for (const [x, y, r] of circles) { path.moveTo(x + r, y); path.arc(x, y, r, 0, Math.PI * 2); }
     for (const q of quads) { path.moveTo(q[0], q[1]); path.lineTo(q[2], q[3]); path.lineTo(q[4], q[5]); path.lineTo(q[6], q[7]); path.closePath(); }
     this.paths.set(stroke, { points: stroke.points, length: stroke.points.length, path });
@@ -192,7 +198,7 @@ class Painter {
   private drawVector(context: Canvas2D, layer: Layer, alpha: number) {
     for (const stroke of layer.vector!.strokes) {
       context.globalAlpha = alpha * stroke.opacity; context.fillStyle = this.editor.resolveColor(stroke.color);
-      context.fill(this.path(stroke), 'nonzero');
+      context.fill(this.path(stroke), stroke.fill ? 'evenodd' : 'nonzero');
     }
   }
 

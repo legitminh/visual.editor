@@ -140,9 +140,14 @@ export class RasterStroke {
 
 /** Scanline-fill a closed polygon into an 8-bit mask (even-odd), clipped to optional bounds. */
 export function polygonMask(points: readonly (readonly [number, number])[], within?: Rect): ClipMask | undefined {
-  if (points.length < 3) return undefined;
+  return ringsMask([points], within);
+}
+/** Scanline-fill closed rings together (even-odd, so inner rings are holes) into an 8-bit mask. */
+export function ringsMask(rings: readonly (readonly (readonly [number, number])[])[], within?: Rect): ClipMask | undefined {
+  rings = rings.filter((ring) => ring.length >= 3);
+  if (!rings.length) return undefined;
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-  for (const [x, y] of points) { left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x); bottom = Math.max(bottom, y); }
+  for (const ring of rings) for (const [x, y] of ring) { left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x); bottom = Math.max(bottom, y); }
   let x0 = Math.floor(left), y0 = Math.floor(top), x1 = Math.ceil(right), y1 = Math.ceil(bottom);
   if (within) { x0 = Math.max(x0, within.x); y0 = Math.max(y0, within.y); x1 = Math.min(x1, within.x + within.width); y1 = Math.min(y1, within.y + within.height); }
   if (x1 <= x0 || y1 <= y0) return undefined;
@@ -150,7 +155,7 @@ export function polygonMask(points: readonly (readonly [number, number])[], with
   const crossings: number[] = [];
   for (let y = y0; y < y1; y++) {
     const sy = y + 0.5; crossings.length = 0;
-    for (let i = 0; i < points.length; i++) {
+    for (const points of rings) for (let i = 0; i < points.length; i++) {
       const [ax, ay] = points[i], [bx, by] = points[(i + 1) % points.length];
       if ((ay <= sy) !== (by <= sy)) crossings.push(ax + (sy - ay) * (bx - ax) / (by - ay));
     }
@@ -161,4 +166,37 @@ export function polygonMask(points: readonly (readonly [number, number])[], with
     }
   }
   return { rect, mask };
+}
+
+/**
+ * Paint a color through a mask (255 is full coverage) onto a surface, source over, at `opacity`, inside an optional
+ * selection. With `under`, mask value 1 paints only beneath what is there (destination over): a fill's rim, which
+ * reaches under the soft edges of the lines around it without covering them. Tiles are captured in `recorder` first.
+ */
+export function paintMask(surface: TiledSurface, recorder: TileRecorder, area: ClipMask, color: string, opacity: number, clip?: ClipMask, under = false) {
+  const [r, g, b] = parseColor(color), { rect, mask } = area, touched: number[] = [];
+  const selected = (x: number, y: number) => {
+    if (!clip) return 255;
+    const c = clip.rect;
+    return x < c.x || y < c.y || x >= c.x + c.width || y >= c.y + c.height ? 0 : clip.mask[(y - c.y) * c.width + x - c.x];
+  };
+  for (const key of surface.keysIn(rect)) {
+    const ox = tileX(key) * TILE, oy = tileY(key) * TILE;
+    const x0 = Math.max(rect.x, ox), y0 = Math.max(rect.y, oy), x1 = Math.min(rect.x + rect.width, ox + TILE), y1 = Math.min(rect.y + rect.height, oy + TILE);
+    let tile: Uint8ClampedArray | undefined;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const part = mask[(y - rect.y) * rect.width + x - rect.x];
+      if (!part) continue;
+      const rim = under && part === 1, alpha = opacity * (rim ? 1 : part / 255) * selected(x, y) / 255;
+      if (!alpha) continue;
+      if (!tile) { recorder.capture(key); tile = surface.ensure(key); touched.push(key); }
+      const p = ((y - oy) * TILE + x - ox) * 4, there = tile[p + 3] / 255;
+      const ours = rim ? alpha * (1 - there) : alpha, theirs = rim ? there : there * (1 - alpha), out = ours + theirs;
+      if (out <= 0) continue;
+      tile[p] = (r * ours + tile[p] * theirs) / out; tile[p + 1] = (g * ours + tile[p + 1] * theirs) / out; tile[p + 2] = (b * ours + tile[p + 2] * theirs) / out;
+      tile[p + 3] = Math.round(out * 255);
+    }
+  }
+  if (touched.length) surface.touch(touched);
+  return touched.length > 0;
 }

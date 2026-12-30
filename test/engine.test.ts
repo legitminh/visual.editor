@@ -622,7 +622,8 @@ test('an image tree becomes a new visual document, and exportFiles gives every f
 
 test('highlighter, line and shape draw fixed-width strokes on raster and vector layers, with ink and saved settings', () => {
   const editor = VisualEditor.create('page', 400, 300);
-  assert.equal(editor.beginStroke(10, 10, 1, 'line'), true);
+  editor.setState({ shape: 'line' });
+  assert.equal(editor.beginStroke(10, 10, 1, 'shape'), true);
   editor.strokeTo(100, 10, 1); assert.ok(editor.endStroke());
   assert.ok(editor.activeLayer!.raster!.read({ x: 50, y: 10, width: 1, height: 1 }).data[3], 'line paints raster pixels');
   editor.setState({ shape: 'rectangle' });
@@ -631,8 +632,9 @@ test('highlighter, line and shape draw fixed-width strokes on raster and vector 
   assert.ok(editor.undo());
   assert.equal(editor.activeLayer!.raster!.read({ x: 200, y: 50, width: 1, height: 1 }).data[3], 0, 'raster shape is one undo step');
   editor.addLayer('vector');
-  editor.setPaint('line', { size: 6 });
-  assert.equal(editor.beginStroke(10, 10, 0.2, 'line'), true);
+  editor.setPaint('shape', { size: 6 });
+  editor.setState({ shape: 'line' });
+  assert.equal(editor.beginStroke(10, 10, 0.2, 'shape'), true);
   editor.strokeTo(50, 20, 0.5); editor.strokeTo(100, 12, 0.5, true);
   assert.ok(editor.endStroke());
   const vector = editor.activeLayer!.vector!;
@@ -663,7 +665,9 @@ test('highlighter, line and shape draw fixed-width strokes on raster and vector 
   assert.deepEqual(parseVector(svg).strokes.map((stroke) => [stroke.points, stroke.opacity]), vector.strokes.map((stroke) => [stroke.points, stroke.opacity]));
   const reopened = parseDocument(editor.serialize());
   assert.equal(reopened.state.shape, 'square');
-  assert.deepEqual(reopened.state.paints?.line, { size: 6, opacity: 1, color: 'currentColor' });
+  assert.deepEqual(reopened.state.paints?.shape, { size: 6, opacity: 1, color: 'currentColor' });
+  const legacy = parseDocument('\\image_editor_state[tool=line, shape=oval]');
+  assert.deepEqual([legacy.state.tool, legacy.state.shape], ['shape', 'line'], 'the old line tool opens as the line shape');
   editor.resizeCanvas(400, 900);
   assert.equal(editor.height, 900);
 });
@@ -721,4 +725,68 @@ test('content that fills the canvas is inside it again after turning there and b
   editor.setTransformQuad(turnQuad(editor.transform!.quad, 45)); assert.equal(editor.transformOutsideCanvas(), true);
   for (const angle of [90, 135, 45, 0]) editor.setTransformQuad(turnQuad(editor.transform!.quad, angle));
   assert.equal(editor.transformOutsideCanvas(), false);
+});
+
+test('filled shapes paint their inside on raster and vector layers, and save as filled areas', () => {
+  const editor = VisualEditor.create('page', 200, 200);
+  editor.setState({ shape: 'rectangle', shapeFill: true });
+  editor.beginStroke(20, 20, 1, 'shape'); editor.strokeTo(80, 80, 1); editor.strokeTo(100, 100, 1); assert.ok(editor.endStroke());
+  const raster = editor.activeLayer!.raster!;
+  assert.ok(alphaAt(raster, 60, 60), 'the middle is painted');
+  assert.equal(alphaAt(raster, 110, 110), 0, 'an earlier, larger drag leaves nothing behind');
+  assert.ok(editor.undo()); assert.equal(alphaAt(raster, 60, 60), 0, 'one undo step');
+  editor.addLayer('vector');
+  editor.beginStroke(20, 20, 1, 'shape'); editor.strokeTo(100, 60, 1); assert.ok(editor.endStroke());
+  const vector = editor.activeLayer!.vector!, shape = vector.strokes[0];
+  assert.deepEqual([shape.fill, shape.size, shape.points.length / 3], [true, 0, 4]);
+  assert.ok(editor.layerPixels(editor.activeLayer!, { x: 60, y: 40, width: 1, height: 1 }).data[3], 'flattened, the inside is filled');
+  const again = parseVector(serializeVector(vector, 200, 200)).strokes[0];
+  assert.deepEqual([again.fill, again.points], [true, shape.points]);
+  assert.match(editor.serialize(), /shape_fill=true/);
+  editor.setState({ shape: 'line' });
+  editor.beginStroke(10, 150, 1, 'shape'); editor.strokeTo(150, 150, 1); editor.endStroke();
+  assert.equal(vector.strokes[1].fill, undefined, 'lines are never filled');
+});
+
+test('the bucket fills the area around a point, bounded by lines on any layer', () => {
+  const editor = VisualEditor.create('page', 120, 120);
+  editor.setState({ shape: 'rectangle', color: '#000000' });
+  editor.beginStroke(20, 20, 1, 'shape'); editor.strokeTo(100, 100, 1); editor.endStroke();
+  editor.addLayer('raster');
+  editor.setState({ color: '#ff0000', brushOpacity: 1 });
+  assert.equal(editor.fillAt(60, 60), 'filled');
+  const fill = editor.activeLayer!.raster!;
+  assert.ok(alphaAt(fill, 60, 60), 'inside is filled');
+  assert.equal(alphaAt(fill, 5, 5), 0, 'outside the lines is not');
+  assert.ok(editor.undo()); assert.equal(alphaAt(fill, 60, 60), 0);
+  editor.addLayer('vector');
+  assert.equal(editor.fillAt(5, 5), 'open', 'a vector fill needs a closed area');
+  assert.equal(editor.fillAt(60, 60), 'filled');
+  const stroke = editor.activeLayer!.vector!.strokes[0];
+  assert.equal(stroke.fill, true);
+  assert.ok(editor.layerPixels(editor.activeLayer!, { x: 60, y: 60, width: 1, height: 1 }).data[3]);
+  assert.equal(editor.layerPixels(editor.activeLayer!, { x: 5, y: 5, width: 1, height: 1 }).data[3], 0);
+});
+
+test('strokes cannot go inside the ruler and trace its edge instead', async () => {
+  const { RulerGuide, normalizeRuler } = await import('../src/index');
+  const ruler = normalizeRuler({ kind: 'straight', x: 100, y: 100, rx: 80, ry: 1, angle: 0 });
+  assert.equal(ruler.ry, 5, 'a straight ruler is 1:16');
+  const guide = new RulerGuide(ruler);
+  assert.deepEqual(guide.constrain(50, 80, 2), [50, 80], 'outside, the pen is free');
+  assert.deepEqual(guide.constrain(60, 100, 2), [60, 93], 'inside, it rests on the edge it met, its tip touching');
+  assert.deepEqual(guide.constrain(70, 120, 2), [70, 93], 'past the middle, it stays on that side');
+  assert.deepEqual(guide.constrain(70, 130, 2), [70, 93]);
+  assert.deepEqual(guide.constrain(190, 100, 2), [190, 100], 'beyond the end it is free again');
+  const circle = new RulerGuide(normalizeRuler({ kind: 'circle', x: 0, y: 0, rx: 10, ry: 3, angle: 30 }));
+  const [cx, cy] = circle.constrain(3, 4, 0);
+  assert.ok(Math.abs(Math.hypot(cx, cy) - 10) < 1e-9 && Math.abs(cy / cx - 4 / 3) < 1e-9, 'a circle pushes the pen out along its radius');
+  const editor = VisualEditor.create('page', 200, 200);
+  editor.addLayer('vector');
+  editor.ruler = { kind: 'straight', x: 100, y: 100, rx: 80, ry: 5, angle: 0 };
+  editor.setState({ brushSize: 4 });
+  editor.beginStroke(20, 80, 1, 'brush'); editor.strokeTo(60, 100, 1); editor.strokeTo(120, 110, 1); editor.endStroke();
+  const points = editor.activeLayer!.vector!.strokes[0].points;
+  for (let i = 3; i < points.length; i += 3) assert.ok(points[i + 1] <= 95 + 1e-6, `point ${points[i]},${points[i + 1]} stays out of the ruler`);
+  editor.ruler = undefined;
 });

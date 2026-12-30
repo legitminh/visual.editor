@@ -75,8 +75,15 @@ Paint tools (`src/vector/shapes.ts`) draw fixed-width strokes. Vector layers kee
 stroke geometry; raster layers paint the same geometry into pixels through the raster stroke engine:
 
 * `highlighter`: a freehand stroke, by default 20 px, yellow and 40% opaque.
-* `line`: a straight stroke from where it starts to the pointer. With `snap` (Shift), its angle snaps to 45° steps.
-* `shape`: square, rectangle, circle or oval (`state.shape`), dragged from corner to corner and stored as a closed polyline, so it saves, erases and selects like any stroke. A shape with no area is discarded.
+* `shape`: line, square, rectangle, circle or oval (`state.shape`), dragged from corner to corner and stored as a closed polyline, so it saves, erases and selects like any stroke. A line keeps its two ends; with `snap` (Shift) its angle snaps to 45° steps. A shape with no area is discarded. With `state.shapeFill` (`shape_fill=true`) a shape other than a line is its inside alone: a filled area on vector layers, filled pixels on raster layers. Lines were a tool of their own; `tool=line` opens as the line shape.
+
+Filled areas are vector strokes with `fill` (and `breaks` where each ring after the first starts): closed rings filled even-odd, with no outline. A vector layer file writes each as `<path fill-rule="evenodd" data-fill="1" d="M…Z…"/>`; `outlinePath` and `fillRule` give hosts their path and rule.
+
+The paint bucket (`fillAt`) finds the area around a point whose color is alike on the whole picture as shown (or an `image` the host gives), so lines on any layer bound it. On a raster layer it paints the current color at the brush opacity over the area and under the soft edges around it, inside any selection; on a vector layer it traces the area into a filled area below the strokes around it, and refuses (`open`) an area that runs off the canvas. Either is one undo step.
+
+`editor.ruler` lays a ruler (`src/ruler/ruler.ts`) on the canvas: straight (1:16), circle or ellipse, placed, sized and turned in document pixels. Freehand strokes (brush, eraser, highlighter) cannot go inside it: a `RulerGuide` puts the pen's tip on the edge, offset by the tip's radius at that pressure (`tipRadius`), and a straight ruler keeps the pen on the side it met until it leaves. Rulers are never saved.
+
+`ViewTransform.mirrored` is the flip: the host shows the canvas mirrored (a CSS `scaleX(-1)`), while the renderer and the document stay as they are. `fromViewport` and `toViewport` include the mirror, for pointers and overlays.
 
 The eyedropper is a momentary ability of the drawing tools, not a tool of its own: a host arms it,
 samples with `sampleColor` while the pointer is down (to preview the color), and gives the last color
@@ -86,7 +93,7 @@ output of all layers (the default) or the active layer/folder output (`state.eye
 
 Reference photographs are never exported. Each keeps its whole image; `x`, `y` and `scale` place and size its pane, and an optional `view` (`view=x y w h`, normalized) is the part shown, so cropping is reversible. `updateReference(id, { view })` sets it (the whole image clears it), and `replaceReference` shows a new image whole.
 
-Each paint tool keeps its own size, opacity and color in `state.paints` (`highlighter=20 0.4 #ffd43b` in the main file). The color `currentColor` (`INK`) is the host's ink: strokes keep it in their files, and the renderer resolves it through `editor.ink`, so a host can make it follow its theme.
+Each paint tool keeps its own size, opacity and color in `state.paints` (`highlighter=20 0.4 #ffd43b` and `shape_paint=3 1 currentColor` in the main file). The color `currentColor` (`INK`) is the host's ink: strokes keep it in their files, and the renderer resolves it through `editor.ink`, so a host can make it follow its theme.
 
 `VisualEditor.vectorPage(base, width, height, strokes)` builds an editor holding a single vector layer and no main file. Hosts use it to edit a plain vector SVG as a page; `resizeCanvas` grows or shrinks the page without adding an undo step.
 

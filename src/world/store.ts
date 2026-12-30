@@ -1,5 +1,5 @@
 import type { Rect } from '../raster/surface';
-import { pointInPolygon, strokeBounds } from '../vector/vector';
+import { fillContains, strokeBounds } from '../vector/vector';
 import { applyMat, placementMat } from './view';
 import { emptyWorld, ROOT, rootRecord, type LayerRecord, type ObjectRecord, type StrokeRecord, type WorldOp, type WorldRecord } from './model';
 
@@ -234,11 +234,7 @@ export class WorldStore {
 }
 
 /** Whether a filled area covers a point given relative to its anchor. */
-export function fillContains(stroke: StrokeRecord, x: number, y: number) {
-  let inside = false;
-  for (const ring of ringsOf(stroke)) if (pointInPolygon(x, y, ring)) inside = !inside;
-  return inside;
-}
+export { fillContains };
 export function ringsOf(stroke: StrokeRecord): [number, number][][] {
   const rings: [number, number][][] = [], starts = [0, ...stroke.breaks ?? [], stroke.points.length / 3];
   for (let i = 0; i + 1 < starts.length; i++) {

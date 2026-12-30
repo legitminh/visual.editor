@@ -4,7 +4,7 @@ import type { LayerEffect } from '../raster/effects';
 import { formatCommand, formatValue, keyed, parseBoolean, parseCommands, parseNumber, positional, type Arg, type Command } from './syntax';
 
 export type LayerKind = 'raster' | 'vector';
-export type Tool = 'brush' | 'eraser' | 'lasso' | 'pan' | PaintTool;
+export type Tool = 'brush' | 'eraser' | 'fill' | 'lasso' | 'pan' | PaintTool;
 export type ColorSampleSource = 'all' | 'layer';
 export type ReferenceSource = 'upload' | 'openverse' | 'wikimedia';
 export interface ReferenceView { x: number; y: number; width: number; height: number }
@@ -95,10 +95,12 @@ export interface EditorState {
   eyedropper?: ColorSampleSource;
   /** Id of the selected reference photograph. */
   reference?: string;
-  /** Highlighter, line and shape settings; omitted ones use their defaults. */
+  /** Highlighter and shape settings; omitted ones use their defaults. */
   paints?: Partial<Record<PaintTool, PaintSettings>>;
   /** The shape the shape tool draws. */
   shape?: ShapeKind;
+  /** The shape tool fills what it draws instead of outlining it (lines stay lines). */
+  shapeFill?: boolean;
   /** Index of the active layer or folder in the tree, depth first from the bottom (a folder precedes its children). */
   layer?: number;
   recentColors: string[];
@@ -128,7 +130,7 @@ export function defaultDocument(width = 1920, height = 1080): VisualDocument {
   };
 }
 
-const tools: Tool[] = ['brush', 'eraser', 'lasso', 'pan', ...PAINT_TOOLS];
+const tools: Tool[] = ['brush', 'eraser', 'fill', 'lasso', 'pan', ...PAINT_TOOLS];
 const colorPattern = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 /** Drawing colors may also be the host's ink (`currentColor`). */
 const inkColor = (value: string | undefined) => value === INK ? INK : value && colorPattern.test(value) ? value.toLowerCase() : undefined;
@@ -221,17 +223,23 @@ function applyConfig(document: VisualDocument, options: Record<string, string>) 
   applyState(document, options);
 }
 
+const paintKey = (tool: PaintTool) => tool === 'shape' ? 'shape_paint' : tool;
 function applyState(document: VisualDocument, options: Record<string, string>) {
   const { state } = document;
   if (tools.includes(options.tool as Tool)) state.tool = options.tool as Tool;
+  // Lines were a tool of their own; they are a shape now.
+  else if (options.tool === 'line') { state.tool = 'shape'; state.shape = 'line'; }
   const color = inkColor(options.color);
   if (color) state.color = color;
-  if (isShapeKind(options.shape)) state.shape = options.shape;
+  if (isShapeKind(options.shape) && options.tool !== 'line') state.shape = options.shape;
+  if (options.shape_fill === 'true') state.shapeFill = true;
   for (const tool of PAINT_TOOLS) {
     // `highlighter=20 0.4 #ffd43b`: size, opacity, color.
-    const [size, opacity, paint] = (options[tool] ?? '').trim().split(/\s+/);
+    // The shape tool's settings have a key of their own (`shape=` is the shape); a line's became the shape's.
+    const text = options[paintKey(tool)] ?? (tool === 'shape' ? options.line : options[tool]);
+    const [size, opacity, paint] = (text ?? '').trim().split(/\s+/);
     const parsed = inkColor(paint);
-    if (!options[tool] || !parsed) continue;
+    if (!text || !parsed) continue;
     (state.paints ??= {})[tool] = { size: parseNumber(size, 3, 0.5, 5000), opacity: parseNumber(opacity, 1, 0, 1), color: parsed };
   }
   if (options.brush) state.brush = options.brush;
@@ -318,9 +326,10 @@ export function serializeDocument(document: VisualDocument, options: { compact?:
   if (state.eyedropper === 'layer') stateArgs.push(['eyedropper', 'layer']);
   if (state.reference) stateArgs.push(['reference', state.reference]);
   if (state.shape) stateArgs.push(['shape', state.shape]);
+  if (state.shapeFill) stateArgs.push(['shape_fill', 'true']);
   for (const tool of PAINT_TOOLS) {
     const paint = state.paints?.[tool];
-    if (paint) stateArgs.push([tool, `${round(paint.size)} ${round(paint.opacity)} ${paint.color}`]);
+    if (paint) stateArgs.push([paintKey(tool), `${round(paint.size)} ${round(paint.opacity)} ${paint.color}`]);
   }
   if (state.layer !== undefined) stateArgs.push(['layer', state.layer]);
   if (state.recentColors.length) stateArgs.push(['recent', state.recentColors.join(' ')]);

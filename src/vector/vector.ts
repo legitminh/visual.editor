@@ -16,6 +16,27 @@ export interface VectorStroke {
   pressureGamma: number;
   /** World strokes may be far smaller than a pixel in their own units: no minimum radius. */
   fine?: boolean;
+  /** A filled area (a filled shape or a bucket fill): its points are closed rings, filled even-odd, with no outline. */
+  fill?: boolean;
+  /** Where each ring after the first starts, as sample indices (filled areas with holes or islands). */
+  breaks?: number[];
+}
+
+/** The closed rings of a filled stroke. */
+export function fillRings(stroke: Pick<VectorStroke, 'points' | 'breaks'>): [number, number][][] {
+  const rings: [number, number][][] = [], starts = [0, ...stroke.breaks ?? [], stroke.points.length / 3];
+  for (let r = 0; r + 1 < starts.length; r++) {
+    const ring: [number, number][] = [];
+    for (let i = starts[r]; i < starts[r + 1]; i++) ring.push([stroke.points[i * 3], stroke.points[i * 3 + 1]]);
+    if (ring.length > 2) rings.push(ring);
+  }
+  return rings;
+}
+/** Inside a filled stroke, by the even-odd rule. */
+export function fillContains(stroke: Pick<VectorStroke, 'points' | 'breaks'>, x: number, y: number) {
+  let inside = false;
+  for (const ring of fillRings(stroke)) if (pointInPolygon(x, y, ring)) inside = !inside;
+  return inside;
 }
 
 let sequence = 0;
@@ -40,6 +61,7 @@ const union = (a: Rect, b: Rect): Rect => {
 };
 
 export function radiusAt(stroke: VectorStroke, pressure: number) {
+  if (stroke.fill) return 0;
   if (stroke.fine) return stroke.size / 2 * (stroke.sizePressure ? stroke.minSize + (1 - stroke.minSize) * Math.pow(Math.max(0, Math.min(1, pressure)), stroke.pressureGamma) : 1);
   const brush = { size: stroke.size, minSize: stroke.minSize, sizePressure: stroke.sizePressure, pressureGamma: stroke.pressureGamma, opacity: 1, flow: 1,
     opacityPressure: false, flowPressure: false } as Brush;
@@ -85,6 +107,8 @@ export function simplifyTolerance(compression: number, size: number) {
  * to a tenth of a pixel. Simplifying again at the same strength keeps it as it is. Fixed-width strokes drop pressure.
  */
 export function simplifyStroke(stroke: VectorStroke, compression = DEFAULT_COMPRESSION): VectorStroke {
+  // Filled areas are traced and simplified when they are made; their ring starts index the samples.
+  if (stroke.fill) return stroke;
   // Round first, so the result is a subset of its own input and a second pass finds nothing more to drop.
   const coordinate = compression > 0 ? tenth : hundredth, p: number[] = [];
   for (let i = 0; i < stroke.points.length; i += 3) {
@@ -161,6 +185,8 @@ function signedArea(points: number[]) {
  * pass through the sample point, so overlapping turns still fill (the stroker approach Skia uses).
  */
 export function outlinePath(stroke: VectorStroke) {
+  // A filled area is its rings, filled even-odd (`fillRule`).
+  if (stroke.fill) return ringPath(stroke, (value) => Math.round(value * 100) / 100);
   // Where one sample's circle holds its neighbour there is no tangent between them: the outline starts a new run there.
   const runs: [number, number, number][][] = [];
   for (let i = 0; i < stroke.points.length; i += 3) {
@@ -285,9 +311,10 @@ function compactNumbers(values: number[]) {
 
 /** True when a circle of `radius` at (x, y) touches the stroke. */
 export function hitsStroke(stroke: VectorStroke, x: number, y: number, radius: number) {
-  const p = stroke.points;
+  if (stroke.fill && fillContains(stroke, x, y)) return true;
+  const p = stroke.points, starts = new Set(stroke.breaks);
   for (let i = 0; i < p.length; i += 3) {
-    const j = Math.max(0, i - 3), ax = p[j], ay = p[j + 1], bx = p[i], by = p[i + 1];
+    const j = Math.max(0, starts.has(i / 3) ? i : i - 3), ax = p[j], ay = p[j + 1], bx = p[i], by = p[i + 1];
     const dx = bx - ax, dy = by - ay, length = dx * dx + dy * dy;
     const t = length ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / length)) : 0;
     const reach = radius + radiusAt(stroke, p[i + 2]);
@@ -345,6 +372,7 @@ const VECTOR_HEADER = '<svg xmlns="http://www.w3.org/2000/svg" data-visual-vecto
 export function serializeVector(layer: VectorLayerData, width: number, height: number, compression = DEFAULT_COMPRESSION) {
   const round = compression > 0 ? tenth : hundredth;
   const body = layer.strokes.map((original) => {
+    if (original.fill) return `<path fill="${original.color}"${original.opacity !== 1 ? ` fill-opacity="${original.opacity}"` : ''} fill-rule="evenodd" data-fill="1" d="${ringPath(original, round)}"/>`;
     const stroke = simplifyStroke(original, compression), lineWidth = hundredth(2 * radiusAt(stroke, 1));
     const meta = [stroke.sizePressure || stroke.size !== lineWidth ? `size:${stroke.size}` : '', stroke.minSize ? `min:${stroke.minSize}` : '',
       stroke.sizePressure ? 'pressure:1' : '', stroke.pressureGamma !== 1 ? `gamma:${stroke.pressureGamma}` : ''].filter(Boolean).join(';');
@@ -359,6 +387,24 @@ export function serializeVector(layer: VectorLayerData, width: number, height: n
     return `<path fill="${stroke.color}"${opacity}${brush} data-samples="${samples.join(' ')}" d="${outlinePath(stroke)}"/>`;
   }).join('\n');
   return `${VECTOR_HEADER} width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">\n<g fill="none" fill-rule="nonzero" stroke-linecap="round" stroke-linejoin="round">\n${body}\n</g>\n</svg>\n`;
+}
+
+/** How a stroke's `outlinePath` is filled: even-odd for filled areas (holes stay open), nonzero for strokes. */
+export const fillRule = (stroke: VectorStroke): 'evenodd' | 'nonzero' => stroke.fill ? 'evenodd' : 'nonzero';
+/** A filled stroke's rings, in absolute coordinates. */
+function ringPath(stroke: VectorStroke, round: (value: number) => number) {
+  return fillRings(stroke).map((ring) => ring.map(([x, y], i) => `${i ? 'L' : 'M'}${round(x)} ${round(y)}`).join('') + 'Z').join('');
+}
+/** Points and ring starts back from `ringPath`. */
+function ringPoints(d: string, offsetX: number, offsetY: number) {
+  const points: number[] = [], breaks: number[] = [];
+  for (const part of d.split(/M/i).map((item) => item.trim()).filter(Boolean)) {
+    const numbers = (part.match(/-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?/gi) ?? []).map(Number);
+    if (numbers.length < 6) continue;
+    if (points.length) breaks.push(points.length / 3);
+    for (let i = 0; i + 1 < numbers.length; i += 2) points.push(numbers[i] + offsetX, numbers[i + 1] + offsetY, 1);
+  }
+  return { points, breaks };
 }
 
 /** The samples as one relative polyline; a single sample is a zero-length line, which round caps draw as a dot. */
@@ -391,6 +437,12 @@ export function parseVector(text: string, offsetX = 0, offsetY = 0): VectorLayer
   const layer = new VectorLayerData();
   for (const match of text.matchAll(/<path\b([^>]*)\/?>/g)) {
     const attrs = Object.fromEntries([...match[1].matchAll(/([\w:-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+    if (attrs['data-fill']) {
+      const { points, breaks } = ringPoints(attrs.d ?? '', offsetX, offsetY);
+      if (points.length) layer.strokes.push({ id: attrs.id || strokeId(), points, ...(breaks.length ? { breaks } : {}), fill: true, color: attrs.fill ?? '#000000',
+        opacity: Number(attrs['fill-opacity'] ?? 1), size: 0, minSize: 0, sizePressure: false, pressureGamma: 1 });
+      continue;
+    }
     const meta = Object.fromEntries((attrs['data-brush'] ?? '').split(';').map((part) => part.split(':')));
     const relative = attrs['data-samples'] !== undefined, stroked = !relative && attrs['data-points'] === undefined && attrs.stroke !== undefined;
     const points: number[] = [];

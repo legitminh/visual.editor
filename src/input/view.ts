@@ -7,6 +7,16 @@ export class ViewTransform {
   get minZoom() { return Math.min(1, this.minimumVisible / Math.max(this.contentWidth, this.contentHeight)); }
   toDocument(x: number, y: number): [number, number] { return [(x - this.panX) / this.zoom, (y - this.panY) / this.zoom]; }
   toScreen(x: number, y: number): [number, number] { return [x * this.zoom + this.panX, y * this.zoom + this.panY]; }
+  /**
+   * The host shows the canvas mirrored left to right (flip: a way to look at the drawing afresh, never a change to
+   * it). `toDocument`, `toScreen` and the rest stay in the canvas' own, unmirrored space, which is what the renderer
+   * draws; the viewport methods below take the mirror into account, for pointers and anything laid over the canvas.
+   */
+  mirrored = false;
+  /** A viewport x as the canvas has it, or back: the mirror is its own inverse. */
+  mirrorX(x: number) { return this.mirrored ? this.viewportWidth - x : x; }
+  fromViewport(x: number, y: number): [number, number] { return this.toDocument(this.mirrorX(x), y); }
+  toViewport(x: number, y: number): [number, number] { const [sx, sy] = this.toScreen(x, y); return [this.mirrorX(sx), sy]; }
 
   resize(width: number, height: number) { this.viewportWidth = Math.max(1, width); this.viewportHeight = Math.max(1, height); this.clamp(); }
   /** Keep at least `minimumVisible` pixels (or the whole content when smaller) on screen on both axes. */

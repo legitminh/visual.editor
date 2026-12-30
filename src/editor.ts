@@ -1,16 +1,18 @@
-import { defaultBrush, type Brush } from './brush/brush';
+import { dabParams, defaultBrush, type Brush } from './brush/brush';
 import { DEFAULT_BRUSH, DEFAULT_ERASER } from './brush/presets';
 import { decodeInto, encodePngOffThread } from './codec/offload';
 import { defaultDocument, normalizeView, parseDocument, serializeDocument, type ColorSampleSource, type DocNode, type EditorState, type FolderEntry, type LayerEntry, type LayerKind, type ReferenceEntry, type ReferenceSource, type VisualDocument } from './document/model';
 import { compound, History, type HistoryCommand } from './history';
 import { blendPixels, type BlendMode } from './render/blend';
 import { applyLayerEffect, effectMargin, expandRect, type LayerEffect } from './raster/effects';
-import { parseColor, polygonMask, RasterStroke, type ClipMask } from './raster/paint';
+import { paintMask, parseColor, polygonMask, RasterStroke, ringsMask, type ClipMask } from './raster/paint';
 import { clearMasked, extractMasked, stampImage } from './raster/selection';
 import { TiledSurface, TileRecorder, unionRect, type Rect, type RGBAImage } from './raster/surface';
 import { applyMatrix, isConvex, quadBounds, rectQuad, rectToQuad, warpImage, type Matrix3, type Quad } from './transform/homography';
-import { INK, defaultPaint, isPaintTool, lineEnd, shapePoints, type PaintSettings, type PaintTool } from './vector/shapes';
-import { DEFAULT_COMPRESSION, simplifyStroke, strokeId, appendPoint, hitsStroke, isVectorFile, newStroke, parseVector, strokeInPolygon, replaceStrokes, serializeVector, strokeBounds, VectorLayerData, type VectorStroke } from './vector/vector';
+import { INK, defaultPaint, fillable, isPaintTool, shapePoints, type PaintSettings, type PaintTool } from './vector/shapes';
+import { growMask, matchArea, traceMask } from './vector/trace';
+import { normalizeRuler, RulerGuide, type Ruler } from './ruler/ruler';
+import { DEFAULT_COMPRESSION, fillContains, fillRings, simplifyStroke, strokeId, appendPoint, hitsStroke, isVectorFile, newStroke, parseVector, strokeInPolygon, replaceStrokes, serializeVector, strokeBounds, VectorLayerData, type VectorStroke } from './vector/vector';
 
 export interface Layer {
   id: string;
@@ -126,9 +128,18 @@ export class VisualEditor {
   transform?: TransformSession;
   private stroke?: { layer: Layer; raster?: RasterStroke; vector?: VectorStroke; erased?: Set<string>; vectorBefore?: VectorStroke[]; erase: boolean;
     color?: string;
-    /** Lines and shapes: the tool and where the drag started. */
-    figure?: { tool: 'line' | 'shape'; origin: [number, number]; end: [number, number];
-      raster?: { brush: Brush; color: string; clip?: ClipMask; limit: Rect } } };
+    /** Shapes (lines among them): where the drag started, and whether the shape is filled. */
+    figure?: { origin: [number, number]; end: [number, number]; filled: boolean;
+      raster?: { brush: Brush; color: string; opacity: number; clip?: ClipMask; limit: Rect; fill?: TileRecorder } };
+    /** Freehand strokes against the ruler. */
+    guide?: RulerGuide; tool: ActiveTool };
+  private rulerValue?: Ruler;
+  /**
+   * The ruler laid on the canvas, if any: freehand strokes (brush, eraser, highlighter) cannot go inside it and
+   * follow its edge instead. It is an editor aid, never saved; set undefined to put it away.
+   */
+  get ruler() { return this.rulerValue; }
+  set ruler(ruler: Ruler | undefined) { this.rulerValue = ruler && normalizeRuler(ruler); }
   /** The color `currentColor` strokes are drawn with; hosts may follow their theme. */
   ink = '#202733';
   private listeners = new Set<(change: EditorChange) => void>();
@@ -433,21 +444,25 @@ export class VisualEditor {
     this.cancelStroke();
     const layer = this.activeLayer;
     if (!layer || layer.missing || this.isLocked(layer.id) || !this.isShown(layer.id)) return false;
+    const guide = tool !== 'shape' && this.ruler ? new RulerGuide(this.ruler) : undefined;
+    if (guide) [x, y] = guide.constrain(x, y, this.tipRadius(tool, pressure));
     if (isPaintTool(tool)) {
       const paint = this.paint(tool);
-      const figure = tool === 'highlighter' ? undefined : { tool, origin: [x, y] as [number, number], end: [x, y] as [number, number] };
+      const figure = tool === 'highlighter' ? undefined : { origin: [x, y] as [number, number], end: [x, y] as [number, number], filled: !!this.state.shapeFill && fillable(this.state.shape ?? 'rectangle') };
       if (layer.raster) {
         const clip = this.selection?.layerId === layer.id ? this.selection.clip : undefined;
         const limit = { x: 0, y: 0, width: this.width, height: this.height };
         const brush = defaultBrush({ size: paint.size, minSize: 1, sizePressure: false, opacity: paint.opacity, spacing: 0.05, smoothing: 0 });
         const color = this.resolveColor(paint.color), raster = new RasterStroke(layer.raster, brush, color, false, undefined, clip, limit);
-        raster.add({ x, y, pressure: 1 });
-        this.stroke = { layer, erase: false, raster, color: paint.color,
-          figure: figure && { ...figure, raster: { brush, color, clip, limit } } };
+        // A filled shape paints only its inside, from its first move.
+        if (!figure?.filled) raster.add({ x, y, pressure: 1 });
+        this.stroke = { layer, erase: false, raster, color: paint.color, guide, tool,
+          figure: figure && { ...figure, raster: { brush, color, opacity: paint.opacity, clip, limit } } };
       } else if (layer.vector) {
-        const stroke: VectorStroke = { id: strokeId(), points: [], color: paint.color, size: paint.size, minSize: 1, sizePressure: false, opacity: paint.opacity, pressureGamma: 1 };
+        const stroke: VectorStroke = { id: strokeId(), points: [], color: paint.color, size: paint.size, minSize: 1, sizePressure: false, opacity: paint.opacity, pressureGamma: 1,
+          ...(figure?.filled ? { fill: true, size: 0 } : {}) };
         appendPoint(stroke, x, y, 1);
-        this.stroke = { layer, erase: false, vector: stroke, vectorBefore: layer.vector.strokes, figure };
+        this.stroke = { layer, erase: false, vector: stroke, vectorBefore: layer.vector.strokes, figure, guide, tool };
         layer.vector.strokes = [...layer.vector.strokes, stroke]; layer.vector.touch();
       }
       this.emit('content');
@@ -458,17 +473,17 @@ export class VisualEditor {
     const clip = this.selection?.layerId === layer.id ? this.selection.clip : undefined;
     if (layer.raster) {
       const limit = { x: 0, y: 0, width: this.width, height: this.height };
-      this.stroke = { layer, erase, raster: new RasterStroke(layer.raster, { ...brush, opacity: tool === 'brush' ? (this.state.brushOpacity ?? brush.opacity) : brush.opacity }, this.resolveColor(this.state.color), erase, size, clip, limit) };
+      this.stroke = { layer, erase, guide, tool, raster: new RasterStroke(layer.raster, { ...brush, opacity: tool === 'brush' ? (this.state.brushOpacity ?? brush.opacity) : brush.opacity }, this.resolveColor(this.state.color), erase, size, clip, limit) };
       this.stroke.raster!.add({ x, y, pressure });
     } else if (layer.vector) {
       if (erase) {
-        this.stroke = { layer, erase, erased: new Set(), vectorBefore: layer.vector.strokes };
+        this.stroke = { layer, erase, erased: new Set(), vectorBefore: layer.vector.strokes, guide, tool };
         this.eraseVector(x, y, size / 2);
       } else {
         const stroke = newStroke(brush, this.state.color, size);
         stroke.opacity = this.state.brushOpacity ?? brush.opacity;
         appendPoint(stroke, x, y, pressure);
-        this.stroke = { layer, erase, vector: stroke, vectorBefore: layer.vector.strokes };
+        this.stroke = { layer, erase, vector: stroke, vectorBefore: layer.vector.strokes, guide, tool };
         layer.vector.strokes = [...layer.vector.strokes, stroke]; layer.vector.touch();
       }
     }
@@ -479,18 +494,25 @@ export class VisualEditor {
   strokeTo(x: number, y: number, pressure: number, snap = false) {
     const stroke = this.stroke;
     if (!stroke) return;
+    if (stroke.guide) [x, y] = stroke.guide.constrain(x, y, this.tipRadius(stroke.tool, pressure));
     if (stroke.figure) {
-      const { tool, origin } = stroke.figure;
-      const points = tool === 'line' ? [origin, lineEnd(origin, [x, y], snap)] : shapePoints(this.state.shape ?? 'rectangle', origin, [x, y]);
+      const { origin, filled } = stroke.figure;
+      let points = shapePoints(this.state.shape ?? 'rectangle', origin, [x, y], snap);
+      // A filled shape is its inside: the closed outline, without the repeated first point.
+      if (filled) points = points.slice(0, -1);
       stroke.figure.end = [x, y];
       if (stroke.vector) {
         stroke.vector.points = points.flatMap(([px, py]) => [px, py, 1]);
         stroke.layer.vector!.touch();
       } else if (stroke.raster && stroke.figure.raster) {
-        stroke.raster.cancel();
-        const { brush, color, clip, limit } = stroke.figure.raster;
-        stroke.raster = new RasterStroke(stroke.layer.raster!, brush, color, false, undefined, clip, limit);
-        for (const [px, py] of points) stroke.raster.add({ x: px, y: py, pressure: 1 });
+        const figure = stroke.figure.raster, surface = stroke.layer.raster!;
+        stroke.raster.cancel(); figure.fill?.restore();
+        stroke.raster = new RasterStroke(surface, figure.brush, figure.color, false, undefined, figure.clip, figure.limit);
+        if (filled) {
+          figure.fill = new TileRecorder(surface);
+          const area = ringsMask([points], figure.limit);
+          if (area) paintMask(surface, figure.fill, area, figure.color, figure.opacity, figure.clip);
+        } else for (const [px, py] of points) stroke.raster.add({ x: px, y: py, pressure: 1 });
       }
     } else if (stroke.raster) stroke.raster.add({ x, y, pressure });
     else if (stroke.erased) this.eraseVector(x, y, this.brushSize('eraser') / 2);
@@ -509,18 +531,20 @@ export class VisualEditor {
     if (!stroke) return false;
     this.stroke = undefined;
     // A shape needs an area; a click with the shape tool draws nothing.
-    if (stroke.figure?.tool === 'shape') {
+    if (stroke.figure && (this.state.shape ?? 'rectangle') !== 'line') {
       const [x, y] = stroke.figure.origin, [endX, endY] = stroke.figure.end;
       if (Math.abs(endX - x) < 1 && Math.abs(endY - y) < 1) {
-        if (stroke.raster) stroke.raster.cancel();
+        if (stroke.raster) { stroke.raster.cancel(); stroke.figure.raster?.fill?.restore(); }
         else { stroke.layer.vector!.strokes = stroke.vectorBefore!; stroke.layer.vector!.touch(); }
         this.emit('content');
         return false;
       }
     }
     let recorded: boolean;
-    if (stroke.raster) recorded = this.record(stroke.raster.finish(), 'content');
-    else {
+    if (stroke.raster) {
+      const fill = stroke.figure?.raster?.fill?.command('fill shape'), outline = stroke.raster.finish();
+      recorded = this.record(fill && outline ? compound('add shape', [fill, outline]) : fill ?? outline, 'content');
+    } else {
       const vector = stroke.layer.vector!;
       if (stroke.erased && !stroke.erased.size) return false;
       // A finished freehand stroke keeps only the samples its shape needs; lines and shapes are already minimal.
@@ -535,9 +559,62 @@ export class VisualEditor {
     const stroke = this.stroke;
     if (!stroke) return;
     this.stroke = undefined;
-    if (stroke.raster) stroke.raster.cancel();
+    if (stroke.raster) { stroke.raster.cancel(); stroke.figure?.raster?.fill?.restore(); }
     else { stroke.layer.vector!.strokes = stroke.vectorBefore!; stroke.layer.vector!.touch(); }
     this.emit('content');
+  }
+  /** How far the tool's ink reaches from the pen at this pressure: what rests against the ruler's edge. */
+  tipRadius(tool: ActiveTool, pressure = 1) {
+    if (isPaintTool(tool)) return this.paint(tool).size / 2;
+    const brush = tool === 'eraser' ? this.currentEraser : this.currentBrush;
+    if (tool === 'eraser' && this.activeLayer?.vector) return this.brushSize('eraser') / 2;
+    return dabParams(brush, pressure, this.brushSize(tool)).radius;
+  }
+
+  // ---------------------------------------------------------------- paint bucket
+  /**
+   * Fill the area around (x, y) whose color is alike, on the active layer, in `color` (by default the current
+   * color) at `opacity` (by default the brush's). The area is read from `image`, by default the whole picture as
+   * shown, so lines on any layer bound it. On a raster layer the fill reaches a little under the soft edges of the
+   * lines around it, inside the selection if there is one. On a vector layer it becomes a filled outline below the
+   * strokes around it; an area that runs off the canvas is `open` there and is not filled. One undo step.
+   */
+  fillAt(x: number, y: number, options: { image?: RGBAImage; color?: string; opacity?: number; tolerance?: number } = {}): 'filled' | 'nothing' | 'open' | 'locked' {
+    const layer = this.activeLayer, px = Math.floor(x), py = Math.floor(y), { width, height } = this;
+    if (!layer || layer.missing || this.isLocked(layer.id) || !this.isShown(layer.id) || this.busy) return 'locked';
+    if (px < 0 || py < 0 || px >= width || py >= height) return 'nothing';
+    const clip = this.selection?.layerId === layer.id ? this.selection.clip : undefined;
+    if (clip && !insideClip(clip, px, py)) return 'nothing';
+    const image = options.image ?? this.flatten(), color = options.color ?? this.state.color;
+    const opacity = options.opacity ?? this.state.brushOpacity ?? this.currentBrush.opacity;
+    const { mask, open, area } = matchArea(image, px, py, { tolerance: options.tolerance });
+    if (!area) return 'nothing';
+    let recorded = false;
+    if (layer.raster) {
+      // The area itself, painted over; and a rim around it, painted under what is there.
+      const reach = Math.max(1, Math.round(Math.max(width, height) / 1400)), grown = growMask(mask, image.width, image.height, reach);
+      const full = new Uint8Array(grown.length);
+      for (let i = 0; i < grown.length; i++) full[i] = mask[i] ? 255 : grown[i] ? 1 : 0;
+      const recorder = new TileRecorder(layer.raster);
+      if (!paintMask(layer.raster, recorder, { rect: { x: 0, y: 0, width: image.width, height: image.height }, mask: full }, this.resolveColor(color), opacity, clip, true)) return 'nothing';
+      recorded = this.record(recorder.command('fill'), 'content');
+    } else if (layer.vector) {
+      if (open) return 'open';
+      const points: number[] = [], breaks: number[] = [];
+      for (const ring of traceMask(growMask(mask, image.width, image.height, 2), image.width, image.height)) {
+        if (points.length) breaks.push(points.length / 3);
+        for (const [rx, ry] of ring) points.push(Math.round(rx * 10) / 10, Math.round(ry * 10) / 10, 1);
+      }
+      if (!points.length) return 'nothing';
+      const vector = layer.vector, strokes = vector.strokes;
+      const fill: VectorStroke = { id: strokeId(), points, ...(breaks.length ? { breaks } : {}), fill: true, color, size: 0, minSize: 0, sizePressure: false, opacity, pressureGamma: 1 };
+      // Over the fill that was there, but under the lines around it.
+      const under = strokes.findLastIndex((stroke) => stroke.fill && fillContains(stroke, x, y));
+      recorded = this.record(replaceStrokes(vector, [...strokes.slice(0, under + 1), fill, ...strokes.slice(under + 1)], 'fill'), 'content');
+    }
+    if (!recorded) return 'nothing';
+    this.useColor(color);
+    return 'filled';
   }
 
   // ---------------------------------------------------------------- selection
@@ -995,6 +1072,11 @@ export class VisualEditor {
     if (layer.raster) return layer.raster.read(rect);
     const surface = new TiledSurface();
     for (const stroke of layer.vector?.strokes ?? []) {
+      if (stroke.fill) {
+        const area = ringsMask(fillRings(stroke), rect);
+        if (area) paintMask(surface, new TileRecorder(surface), area, this.resolveColor(stroke.color), stroke.opacity);
+        continue;
+      }
       const painter = new RasterStroke(surface, defaultBrush({ size: stroke.size, minSize: stroke.minSize, sizePressure: stroke.sizePressure, pressureGamma: stroke.pressureGamma, opacity: stroke.opacity, spacing: 0.05 }), this.resolveColor(stroke.color), false, undefined, undefined, rect);
       for (let i = 0; i < stroke.points.length; i += 3) painter.add({ x: stroke.points[i], y: stroke.points[i + 1], pressure: stroke.points[i + 2] });
       painter.finish();
@@ -1107,3 +1189,8 @@ const unite = (a: Rect, b: Rect): Rect => {
 };
 
 export { compound };
+
+function insideClip(clip: ClipMask, x: number, y: number) {
+  const { rect } = clip;
+  return x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height && clip.mask[(y - rect.y) * rect.width + x - rect.x] > 0;
+}
