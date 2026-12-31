@@ -8,13 +8,14 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import { Button, Icon, PanesBrowser, TextBox, min_box, pane_size, type Pane, type TextBoxController } from '@legitminh/keyflow';
-  import type { NewReference, ReferenceAsset, VisualEditor } from '../editor';
+  import type { NewReference, ReferenceAsset, ReferenceHost } from '../references';
   import type { ReferenceSource, ReferenceView } from '../document/model';
   import { cropReference } from './image';
   import { fetchReferenceResult, searchOpenverse, searchWikimedia, type ReferenceSearchResult } from './search';
 
   let { editor, disabled = false, visible = $bindable(), onnotice }: {
-    editor: VisualEditor; disabled?: boolean;
+    /** The drawing's editor, or a `ReferenceShelf`. */
+    editor: ReferenceHost; disabled?: boolean;
     /** Whether the reference panes are shown. Defaults to shown when the drawing has references. */
     visible?: boolean;
     onnotice?: (message: string) => void;

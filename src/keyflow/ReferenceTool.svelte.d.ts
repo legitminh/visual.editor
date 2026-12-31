@@ -1,8 +1,9 @@
 import type { Component } from 'svelte';
-import type { VisualEditor } from '../index';
+import type { ReferenceHost } from '../references';
 
 export interface ReferenceToolProps {
-  editor: VisualEditor;
+  /** The drawing's editor, or a `ReferenceShelf` where the drawing is not a document. */
+  editor: ReferenceHost;
   disabled?: boolean;
   /** Bindable: whether the reference panes are shown. Defaults to shown when the drawing has references. */
   visible?: boolean;

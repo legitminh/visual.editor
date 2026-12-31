@@ -1,7 +1,7 @@
 <script lang="ts" module>
   /** Compact line icons for the drawing toolbars (shapes adapted from Lucide, ISC licence). */
   export type ToolIconName = 'brush' | 'highlighter' | 'line' | 'square' | 'rectangle' | 'circle' | 'oval' | 'eraser' | 'fill' | 'lasso' | 'transform' | 'undo' | 'redo' | 'layer' | 'export' | 'settings'
-    | 'flip' | 'ruler' | 'ruler-straight' | 'ruler-circle' | 'ruler-ellipse' | 'shape-fill';
+    | 'flip' | 'ruler' | 'ruler-straight' | 'ruler-circle' | 'ruler-ellipse' | 'shape-fill' | 'eye' | 'hidden' | 'lock' | 'unlock';
   const ICONS: Record<ToolIconName, string> = {
     brush: '<path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/>',
     highlighter: '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
@@ -20,6 +20,10 @@
     'ruler-circle': '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1" fill="currentColor"/>',
     'ruler-ellipse': '<ellipse cx="12" cy="12" rx="10.5" ry="6"/><path d="M12 12h10.5M12 12V6" stroke-width="1.5" stroke-dasharray="2 2"/>',
     'shape-fill': '<rect x="3" y="3" width="18" height="18" rx="2" fill="currentColor" fill-opacity=".45"/>',
+    eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+    hidden: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><path d="m4 20 16-16"/>',
+    lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    unlock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
     redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
     layer: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',

@@ -1,7 +1,7 @@
 import { dabParams, defaultBrush, type Brush } from './brush/brush';
 import { DEFAULT_BRUSH, DEFAULT_ERASER } from './brush/presets';
 import { decodeInto, encodePngOffThread } from './codec/offload';
-import { defaultDocument, normalizeView, parseDocument, serializeDocument, type ColorSampleSource, type DocNode, type EditorState, type FolderEntry, type LayerEntry, type LayerKind, type ReferenceEntry, type ReferenceSource, type VisualDocument } from './document/model';
+import { defaultDocument, parseDocument, serializeDocument, type ColorSampleSource, type DocNode, type EditorState, type FolderEntry, type LayerEntry, type LayerKind, type ReferenceEntry, type VisualDocument } from './document/model';
 import { compound, History, type HistoryCommand } from './history';
 import { blendPixels, type BlendMode } from './render/blend';
 import { applyLayerEffect, effectMargin, expandRect, type LayerEffect } from './raster/effects';
@@ -13,6 +13,7 @@ import { INK, defaultPaint, fillable, isPaintTool, shapePoints, type PaintSettin
 import { growMask, matchArea, traceMask } from './vector/trace';
 import { normalizeRuler, RulerGuide, type Ruler } from './ruler/ruler';
 import { DEFAULT_COMPRESSION, fillContains, fillRings, simplifyStroke, strokeId, appendPoint, hitsStroke, isVectorFile, newStroke, parseVector, strokeInPolygon, replaceStrokes, serializeVector, strokeBounds, VectorLayerData, type VectorStroke } from './vector/vector';
+import { addReferenceTo, removeReferenceFrom, replaceReferenceIn, selectReferenceIn, updateReferenceIn, type NewReference, type ReferenceAsset, type ReferencePatch } from './references';
 
 export interface Layer {
   id: string;
@@ -53,26 +54,6 @@ export interface LayerIO {
   read(reference: string): Promise<Blob | undefined>;
 }
 
-/** A non-exported reference photograph and its persisted viewport settings. */
-export interface ReferenceAsset {
-  entry: ReferenceEntry;
-  blob?: Blob;
-  missing: boolean;
-  error?: string;
-  version: number;
-  savedVersion: number;
-}
-export interface NewReference {
-  blob: Blob;
-  width: number;
-  height: number;
-  name?: string;
-  source?: ReferenceSource;
-  creator?: string;
-  license?: string;
-  landing?: string;
-}
-
 export interface Selection {
   layerId: string;
   path: [number, number][];
@@ -104,7 +85,6 @@ export const ROOT_ID = 'root';
 const cleanName = (name: string | undefined) => name?.trim() || undefined;
 let layerSequence = 0;
 const layerId = () => `L${(++layerSequence).toString(36)}`;
-let referenceSequence = 0;
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'layer';
 
 /**
@@ -375,56 +355,30 @@ export class VisualEditor {
       if (!this.names.has(file.toLowerCase())) { this.names.add(file.toLowerCase()); return file; }
     }
   }
-  private nextReferenceId() {
-    let id: string;
-    do id = `ref-${(++referenceSequence).toString(36)}`; while (this.references.some((reference) => reference.entry.id === id));
-    return id;
-  }
+  private get referenceHolder() { return { references: this.references, state: this.state }; }
   /** Add a cropped reference photograph and select it. */
   addReference(reference: NewReference) {
-    const id = this.nextReferenceId();
-    const entry: ReferenceEntry = { id, file: this.referenceFileName(reference.name), width: reference.width, height: reference.height,
-      x: 0.68, y: 0.08, scale: 1, ...(reference.name ? { name: reference.name } : {}),
-      ...(reference.source ? { source: reference.source } : {}), ...(reference.creator ? { creator: reference.creator } : {}),
-      ...(reference.license ? { license: reference.license } : {}), ...(reference.landing ? { landing: reference.landing } : {}) };
-    const asset: ReferenceAsset = { entry, blob: reference.blob, missing: false, version: 1, savedVersion: 0 };
-    this.references.push(asset); this.state.reference = id; this.emit('references', 'state');
-    return asset;
+    const asset = addReferenceTo(this.referenceHolder, this.referenceFileName(reference.name), reference);
+    this.emit('references', 'state'); return asset;
   }
   /** Replace the selected reference's pixels while keeping its position and id. A new image is shown whole. */
   replaceReference(id: string, reference: NewReference) {
-    const asset = this.references.find((item) => item.entry.id === id);
-    if (!asset) return undefined;
-    const { view: _view, ...entry } = asset.entry;
-    asset.entry = { ...entry, width: reference.width, height: reference.height,
-      ...(reference.name ? { name: reference.name } : {}), ...(reference.source ? { source: reference.source } : {}),
-      creator: reference.creator, license: reference.license, landing: reference.landing };
-    asset.blob = reference.blob; asset.missing = false; asset.error = undefined; asset.version++;
-    this.state.reference = id; this.emit('references', 'state');
+    const asset = replaceReferenceIn(this.referenceHolder, id, reference);
+    if (asset) this.emit('references', 'state');
     return asset;
   }
   /** Move, zoom or crop (`view`, never touching the image) a reference using normalized viewport coordinates. */
-  updateReference(id: string, patch: Partial<Pick<ReferenceEntry, 'x' | 'y' | 'scale' | 'name' | 'view'>>) {
-    const asset = this.references.find((item) => item.entry.id === id);
-    if (!asset) return false;
-    const { view: _view, ...entry } = asset.entry, view = 'view' in patch ? normalizeView(patch.view) : asset.entry.view;
-    const { view: _patchView, ...rest } = patch;
-    asset.entry = { ...entry, ...rest, ...(view ? { view } : {}),
-      ...(patch.x === undefined ? {} : { x: Math.max(0, Math.min(1, patch.x)) }),
-      ...(patch.y === undefined ? {} : { y: Math.max(0, Math.min(1, patch.y)) }),
-      ...(patch.scale === undefined ? {} : { scale: Math.max(0.2, Math.min(8, patch.scale)) }) };
+  updateReference(id: string, patch: ReferencePatch) {
+    if (!updateReferenceIn(this.referenceHolder, id, patch)) return false;
     // Dragged on every pointer move: only reference panes follow this, the drawing does not change.
     this.emit('references'); return true;
   }
   selectReference(id: string) {
-    if (!this.references.some((reference) => reference.entry.id === id)) return false;
-    this.state.reference = id; this.emit('references', 'state'); return true;
+    if (!selectReferenceIn(this.referenceHolder, id)) return false;
+    this.emit('references', 'state'); return true;
   }
   removeReference(id: string) {
-    const index = this.references.findIndex((reference) => reference.entry.id === id);
-    if (index < 0) return false;
-    this.references.splice(index, 1);
-    if (this.state.reference === id) this.state.reference = this.references[Math.min(index, this.references.length - 1)]?.entry.id;
+    if (!removeReferenceFrom(this.referenceHolder, id)) return false;
     this.emit('references', 'state'); return true;
   }
 
