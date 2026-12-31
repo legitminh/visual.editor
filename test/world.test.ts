@@ -248,6 +248,13 @@ test('brush kinds: a stroke keeps its tip, and its outlines match the dabs of th
   assert.deepEqual((sanitizeRecord({ ...raw, tip: { hardness: -4, flow: NaN, ratio: 0, angle: 1e9, spacing: 0 } }) as StrokeRecord).tip, { hardness: 0, flow: 1, spacing: 0.02, ratio: 0.05, angle: 360 });
 });
 
+test('a line is one of the shapes, and is never filled', () => {
+  const { store, editor } = setup();
+  const points = (tool: 'line' | 'shape') => { editor.setTools({ tool, shape: 'line', filled: true }); draw(editor, [[100, 100], [200, 150]]); return strokes(store).at(-1)!; };
+  const line = points('line'), shape = points('shape');
+  assert.deepEqual(shape.points, line.points); assert.equal(shape.points.length, 6); assert.ok(!shape.fill); assert.ok(shape.size > 0);
+});
+
 test('a globe is tiled with squares of nearly one size, and things snap to them', () => {
   const across = squaresAcross(10), half = across / 2, angle = (a: Vec, b: Vec) => Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))), units = (a: Vec, b: Vec) => angle(a, b) * 10;
   assert.equal(across, 16); for (const radius of [1, 3.3, 12, 1000]) assert.equal(squaresAcross(radius) % 2, 0);

@@ -204,7 +204,8 @@ export class WorldEditor {
   }
   /** Lines and shapes are laid out in screen pixels, then brought into the world. Snapped ones are laid out along the grid. */
   private figure(live: StrokeRecord, from: [number, number], to: [number, number], constrain: boolean): StrokeRecord {
-    const { tool, shape, snap } = this.tools, start = this.toLocal(this.active, ...from), end = this.toLocal(this.active, ...to);
+    // A line is one of the shapes, as in the drawing editors; `line` is also a tool of its own for hosts that keep it.
+    const { shape, snap } = this.tools, tool = this.tools.tool === 'shape' && shape === 'line' ? 'line' : this.tools.tool, start = this.toLocal(this.active, ...from), end = this.toLocal(this.active, ...to);
     if (!start) return live;
     const anchor = snap ? this.snapped(start) : [round(start[0], live.step), round(start[1], live.step)], base = { ...live, x: anchor[0], y: anchor[1] }, scale = this.pixelsPerUnit();
     let dx = to[0] - from[0], dy = to[1] - from[1];
